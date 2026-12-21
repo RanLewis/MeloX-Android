@@ -69,6 +69,7 @@ internal fun ArtistSongListDetail(
         title = title,
         subTitle = artistName,
         onBack = onBack,
+        liquidBackButton = true,
         listState = listState
     ) {
         when {

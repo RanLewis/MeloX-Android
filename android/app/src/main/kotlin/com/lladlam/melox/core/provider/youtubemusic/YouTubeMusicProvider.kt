@@ -23,8 +23,6 @@ import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.PlaybackResolution
 import com.lladlam.melox.core.music.model.ProviderTrackMetadata
 import com.lladlam.melox.core.music.model.TrackAvailability
-import com.lladlam.melox.core.music.provider.AccountProfileCapability
-import com.lladlam.melox.core.music.provider.ProviderAccountProfile
 import com.lladlam.melox.core.music.provider.AlbumCapability
 import com.lladlam.melox.core.music.provider.ArtistCapability
 import com.lladlam.melox.core.music.provider.CatalogSearchCapability
@@ -37,7 +35,6 @@ import com.lladlam.melox.core.music.provider.MusicCapability
 import com.lladlam.melox.core.music.provider.MusicProvider
 import com.lladlam.melox.core.music.provider.PlaybackCapability
 import com.lladlam.melox.core.music.provider.PlaylistCapability
-import com.lladlam.melox.core.music.provider.PlaylistSubscribeCapability
 import com.lladlam.melox.core.music.provider.PlaylistSyncCapability
 import com.lladlam.melox.core.music.provider.PlaylistWriteCapability
 import com.lladlam.melox.core.music.provider.RankingCapability
@@ -73,9 +70,9 @@ class YouTubeMusicProvider(
     context: Context,
     private val httpClient: okhttp3.OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
 ) : MusicProvider, SearchCapability, CatalogSearchCapability, PlaybackCapability,
-    DownloadCapability, FavoriteCapability, UserLibraryCapability, AccountProfileCapability, PlaylistCapability, PlaylistWriteCapability,
+    DownloadCapability, FavoriteCapability, UserLibraryCapability, PlaylistCapability, PlaylistWriteCapability,
     AlbumCapability, ArtistCapability, HomeFeedCapability, LyricsCapability, RankingCapability,
-    LibraryCollectionCapability, PlaylistSyncCapability, PlaylistSubscribeCapability {
+    LibraryCollectionCapability, PlaylistSyncCapability {
     private val appContext = context.applicationContext
     private val session: YouTubeSession
         get() = YouTubeSessionStore.read(appContext)
@@ -95,7 +92,6 @@ class YouTubeMusicProvider(
         MusicCapability.Rankings,
         MusicCapability.Playlists,
         MusicCapability.PlaylistWrite,
-        MusicCapability.PlaylistSubscribe,
         MusicCapability.Albums,
         MusicCapability.Artists,
         MusicCapability.HomeRecommendations,
@@ -131,15 +127,6 @@ class YouTubeMusicProvider(
         search(query, page, pageSize, YouTube.SearchFilter.FILTER_ARTIST) { item ->
             (item as? ArtistItem)?.toArtistSummary()
         }
-
-    override suspend fun accountProfile(): ProviderAccountProfile? = withContext(Dispatchers.IO) {
-        val activeSession = YouTubeSessionStore.apply(appContext)
-        if (!activeSession.isLoggedIn) return@withContext null
-        ProviderAccountProfile(
-            id = activeSession.pageId.ifBlank { activeSession.dataSyncId }.ifBlank { "youtube" },
-            nickname = activeSession.accountName.ifBlank { "YouTube Music" },
-        )
-    }
 
     override suspend fun accountSummary(): MusicAccountSummary? = withContext(Dispatchers.IO) {
         val activeSession = YouTubeSessionStore.apply(appContext)
@@ -280,19 +267,6 @@ class YouTubeMusicProvider(
         // for another page; never report the first server batch as the total.
         val total = result.total ?: (page.toLong() * pageSize + 1)
         MusicPlaylistDetail(playlistSummaries[key] ?: playlist, result.items.map { it.toMusicTrack() }, total)
-    }
-
-    override suspend fun isPlaylistSubscribed(playlist: MusicPlaylistSummary): Boolean =
-        withContext(Dispatchers.IO) {
-            require(playlist.id.source == source)
-            YouTubeSessionStore.apply(appContext)
-            YouTube.isPlaylistSaved(playlist.id.value).getOrElse { throw it }
-        }
-
-    override suspend fun setPlaylistSubscribed(playlist: MusicPlaylistSummary, subscribed: Boolean) {
-        require(playlist.id.source == source)
-        YouTubeSessionStore.apply(appContext)
-        YouTube.savePlaylist(playlist.id.value, subscribed).getOrElse { throw it }
     }
 
     override suspend fun albumDetail(

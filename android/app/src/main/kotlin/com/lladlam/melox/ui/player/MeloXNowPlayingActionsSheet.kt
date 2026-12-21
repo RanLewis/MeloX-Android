@@ -1,5 +1,7 @@
 package com.lladlam.melox.ui.player
 
+import com.lladlam.melox.core.plugin.PluginUiSlot
+import com.lladlam.melox.ui.plugin.PluginUiEntries
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -20,13 +22,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lladlam.melox.core.plugin.PluginUiSlot
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.network.MeloXSearchKind
 import com.lladlam.melox.playback.MeloXListenTogetherCoordinator
-import com.lladlam.melox.playback.PlaybackFailureCenter
-import com.lladlam.melox.playback.PlaybackFailureReport
 import com.lladlam.melox.playback.PlaybackTrackIdentity
 
 @Composable
@@ -45,9 +44,6 @@ fun MeloXNowPlayingActionsSheet(
     //   右列曲名栏上那枚字形按钮，竖屏根本进不去天际）⇒ 默认 null 时两份操作浮层里
     //   这一行整个不渲染，手机 / 竖屏的 ⋯ 菜单逐像素不变。
     onShowSkyline: (() -> Unit)? = null,
-    // 🔴 2026-11-16（打断动画）：收起动画中点击 ⋯ 按钮 ⇒ 反向重开（库锚点豁免回调）。
-    onReopen: (() -> Unit)? = null,
-    // 上游 0.7.5：播放页收起回调（收藏等操作后收起播放器）。
     onCollapsePlayer: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current.applicationContext
@@ -65,10 +61,8 @@ fun MeloXNowPlayingActionsSheet(
     }
     val togetherState by MeloXListenTogetherCoordinator.state(context).collectAsState()
     var openedFromTogetherBadge by remember { mutableStateOf(false) }
-    // 播放诊断：overlay 先关，再由宿主继续承载 sheet —— 两个 Window 不同时存在。
-    val failureReport by PlaybackFailureCenter.latest.collectAsState()
-    var diagnostics by remember { mutableStateOf<PlaybackFailureReport?>(null) }
-    val effectiveVisible = visible || (neteaseId != null && openedFromTogetherBadge)
+    var glassOverlayAlive by remember { mutableStateOf(false) }
+    val effectiveVisible = visible || (neteaseId != null && openedFromTogetherBadge) || glassOverlayAlive
     // 可见性变化上报宿主（背板捕获门控用）。LaunchedEffect 而非组合期回调：
     // 不在 composition 里写外部状态，避免多余重组环。
     LaunchedEffect(effectiveVisible) { onEffectiveVisibleChange(effectiveVisible) }
@@ -123,23 +117,16 @@ fun MeloXNowPlayingActionsSheet(
             MeloXSongActionsOverlay(
                 song = song,
                 queue = queue,
-                visible = effectiveVisible,
+                visible = visible || (neteaseId != null && openedFromTogetherBadge),
                 onDismiss = {
                     if (openedFromTogetherBadge) openedFromTogetherBadge = false
                     if (visible) onDismiss()
                 },
                 playbackState = state,
-                playerMenu = true,
                 onNavigateSearch = onNavigateSearch,
                 onShowSkyline = onShowSkyline,
-                onReopen = onReopen,
                 onCollapsePlayer = onCollapsePlayer,
-                onShowDiagnostics = {
-                    failureReport?.let {
-                        diagnostics = it
-                        onDismiss()
-                    }
-                },
+                onAnimationActiveChanged = { glassOverlayAlive = it },
             )
         } else if (identity != null) {
             MeloXProviderSongActionsOverlay(
@@ -151,16 +138,8 @@ fun MeloXNowPlayingActionsSheet(
                 onNavigateSearch = onNavigateSearch,
                 onLocalMetadataChanged = onLocalMetadataChanged,
                 onShowSkyline = onShowSkyline,
-                onReopen = onReopen,
-                onShowDiagnostics = {
-                    failureReport?.let {
-                        diagnostics = it
-                        onDismiss()
-                    }
-                },
+                onAnimationActiveChanged = { glassOverlayAlive = it },
             )
         }
-    }
-    diagnostics?.let { report ->
     }
 }

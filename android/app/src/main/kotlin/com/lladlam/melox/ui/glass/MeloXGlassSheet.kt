@@ -70,21 +70,18 @@ fun MeloXGlassSheet(
         // 弹层是独立窗口：采样要跨窗口换算，且要顺手把页面录制打开。
         MeloXGlasmioCaptureWhile(visible)
         val fallback = rememberCanvasBackdrop(MaterialTheme.colorScheme.background)
-        val crossWindow = rememberCrossWindowBackdrop(
+        val backdrop = rememberCrossWindowBackdrop(
             LocalPlayerGlasmioBackdrop.current ?: fallback,
         )
         // ⚠ 弹层是独立窗口：把**跨窗口**的 backdrop 一起铺给内部（GlasmioBottomSheet
         //   内部还会读 LocalBlurBackdrop），否则它拿到的仍是窗口外的原始层。
-        val backdrop = rememberPlayerSnapshotBackdrop() ?: crossWindow
         GlasmioBackdropProvider(backdrop) {
             GlasmioBottomSheet(
                 onDismissRequest = onDismiss,
-                visible = playerGlassReady(visible),
+                visible = visible,
                 backdrop = backdrop,
                 modifier = modifier,
-                content = {
-                    androidx.compose.runtime.CompositionLocalProvider(LocalDialogGlass provides backdrop) { content() }
-                },
+                content = { content() },
             )
         }
     } else {

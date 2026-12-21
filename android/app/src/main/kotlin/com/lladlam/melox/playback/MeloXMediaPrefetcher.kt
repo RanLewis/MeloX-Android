@@ -4,7 +4,11 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -13,49 +17,32 @@ import kotlinx.coroutines.ensureActive
 @OptIn(UnstableApi::class)
 internal class MeloXMediaPrefetcher(
     private val analysisDirectory: File,
-    private val prefetchSources: ResolvedMediaSources,
-    private val analysisSources: ResolvedMediaSources,
+    private val dataSourceFactory: CacheDataSource.Factory,
+    private val cache: SimpleCache,
 ) {
     init {
         analysisDirectory.mkdirs()
-        files.clearIdle(analysisDirectory)
     }
 
-    suspend fun cache(mediaItem: MediaItem, allowed: () -> Boolean) {
-        currentCoroutineContext().ensureActive()
-        if (!allowed() || bypassMediaCache(dataSpec(mediaItem).uri)) return
-        // 2026-10-24：不再走 CacheWriter —— 它只接受 CacheDataSource，而缓存修复后这条链的
-        // 入口是 ResolvingDataSource.Factory（解析在外层）。直接读穿整条链即可：内层
-        // CacheDataSource 会把读到的字节按「解析后的直链」写进缓存，与播放路径同一键，
-        // 语义与 CacheWriter 等价（CacheWriter 本身也只是打开数据源读穿）。
-        val source = prefetchSources.createDataSource()
-        try {
-            source.open(dataSpec(mediaItem))
-            val buffer = ByteArray(128 * 1024)
-            var budget = 0
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                if (budget <= 0) {
-                    if (!allowed()) return
-                    budget = 512 * 1024
-                }
-                val read = source.read(buffer, 0, buffer.size)
-                if (read <= 0) break
-                budget -= read
-            }
-        } finally {
-            source.close()
-        }
+    fun cache(mediaItem: MediaItem) {
+        CacheWriter(
+            dataSourceFactory.createDataSource(),
+            dataSpec(mediaItem),
+            null,
+            null,
+        ).cache()
     }
 
-    suspend fun materialize(mediaItem: MediaItem): AnalysisFile {
+    suspend fun materialize(mediaItem: MediaItem): File {
         val target = analysisFile(mediaItem)
-        return files.acquire(target) { download(mediaItem, target) }
-    }
-
-    private suspend fun download(mediaItem: MediaItem, target: File) {
+        if (target.isFile && target.length() > 0L) {
+            target.setLastModified(System.currentTimeMillis())
+            return target
+        }
+        // Unique staging file: playlist analysis and AutoMix may materialize the
+        // same item concurrently; a shared ".part" lets them delete each other.
         val temporary = File.createTempFile("${target.name}.", ".part", target.parentFile)
-        val source = analysisSources.createDataSource()
+        val source = dataSourceFactory.createDataSource()
         try {
             try {
                 source.open(dataSpec(mediaItem))
@@ -79,32 +66,40 @@ internal class MeloXMediaPrefetcher(
         } finally {
             temporary.delete()
         }
+        trimAnalysisFiles(keep = 6)
+        return target
     }
 
     fun clearAnalysisFiles() {
-        files.clearIdle(analysisDirectory)
+        analysisDirectory.listFiles()?.forEach(File::delete)
+    }
+
+    fun remove(mediaItem: MediaItem) {
+        cache.removeResource(dataSpec(mediaItem).key ?: dataSpec(mediaItem).uri.toString())
     }
 
     private fun dataSpec(mediaItem: MediaItem): DataSpec {
         val configuration = requireNotNull(mediaItem.localConfiguration) {
             "AutoMix: media item has no local configuration"
         }
-        val uri = NeteasePlaybackResolver.withQueueSelection(configuration.uri, entryId = null)
         return DataSpec.Builder()
-            .setUri(uri)
-            .setKey(configuration.customCacheKey ?: uri.toString())
+            .setUri(configuration.uri)
+            .setKey(configuration.customCacheKey ?: configuration.uri.toString())
             .setFlags(DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)
             .build()
     }
 
     private fun analysisFile(mediaItem: MediaItem): File {
         val configuration = requireNotNull(mediaItem.localConfiguration)
-        val uri = NeteasePlaybackResolver.withQueueSelection(configuration.uri, entryId = null)
-        val identity = "analysis:standard|${mediaItem.mediaId}|$uri|${configuration.customCacheKey.orEmpty()}"
+        val identity = "${mediaItem.mediaId}|${configuration.uri}|${configuration.customCacheKey.orEmpty()}"
         return File(analysisDirectory, "${identity.hashCode().toUInt().toString(16)}.media")
     }
 
-    private companion object {
-        val files = AnalysisFiles()
+    private fun trimAnalysisFiles(keep: Int) {
+        analysisDirectory.listFiles()
+            ?.filter(File::isFile)
+            ?.sortedByDescending(File::lastModified)
+            ?.drop(keep)
+            ?.forEach(File::delete)
     }
 }

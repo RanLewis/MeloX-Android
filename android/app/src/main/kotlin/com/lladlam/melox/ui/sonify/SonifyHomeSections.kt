@@ -10,7 +10,6 @@ package com.lladlam.melox.ui.sonify
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.recommendation.MeloXHomeRecommendationPool
-import androidx.compose.ui.geometry.Rect
 
 internal sealed interface SonifyHomeSection {
     data class Recommend(
@@ -42,14 +41,7 @@ internal data class SonifyHomeCollection(
     val title: String,
     val subtitle: String,
     val artworkUrl: String?,
-    /**
-     * 点击回调。参数 = **这张卡封面** + **整卡容器**在 root 坐标系里的矩形（未裁剪）。
-     *
-     * 2026-12-16：AM（Sonify）外观接「卡片展开铺满全屏」后，详情页要以封面矩形当展开起点；
-     * 2026-12-17：降级收回（封面已滚走按返回）时源卡以整卡矩形当飞行归位终点。
-     * 不是展开入口时参数被忽略即可。
-     */
-    val onClick: (Rect, Rect) -> Unit,
+    val onClick: () -> Unit,
 )
 
 internal data class SonifyHomePodcast(

@@ -36,7 +36,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.R
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.library.NeteaseLibraryClient
@@ -166,7 +165,7 @@ internal fun MeloXSongDetailScreen(song: SearchSong, onBack: () -> Unit) {
             MeloXGlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AsyncImage(
-                        model = thumbnailArtwork(song.artworkUrl),
+                        model = song.artworkUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(112.dp).clip(RoundedCornerShape(14.dp)),

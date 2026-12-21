@@ -92,10 +92,9 @@ fun MeloXDemoLiquidSlider(
                 pressedScale = 1.5f,
                 onDragStarted = {},
                 onDragStopped = {
-                    // The wrapper already holds the last value reported by onDrag.
-                    // Re-committing `targetValue` here (the spring's target, which
-                    // lags the finger by a frame) rewound fast flicks, so the
-                    // slider could never land on the far-left/right end.
+                    if (didDrag) {
+                        onValueChange(targetValue)
+                    }
                     onValueChangeFinished()
                 },
                 onDrag = { _, dragAmount ->
@@ -103,13 +102,10 @@ fun MeloXDemoLiquidSlider(
                         didDrag = dragAmount.x != 0f
                     }
                     val delta = (valueRange.endInclusive - valueRange.start) * (dragAmount.x / trackWidth)
-                    // Accumulate on the current value (external state, updated
-                    // synchronously by onValueChange) — the spring's target lags
-                    // behind in a LaunchedEffect and would stall fast drags.
-                    val base = value()
-                    val next = if (isLtr) (base + delta).coerceIn(valueRange)
-                               else (base - delta).coerceIn(valueRange)
-                    onValueChange(next)
+                    onValueChange(
+                        if (isLtr) (targetValue + delta).coerceIn(valueRange)
+                        else (targetValue - delta).coerceIn(valueRange)
+                    )
                 }
             )
         }

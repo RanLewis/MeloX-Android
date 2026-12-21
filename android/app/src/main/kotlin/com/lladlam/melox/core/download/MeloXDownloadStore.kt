@@ -59,7 +59,7 @@ data class MeloXDownloadPlaylistRef(
 
 data class MeloXDownloadedSong(
     val song: SearchSong,
-    val quality: MusicQuality?,
+    val quality: MusicQuality,
     val fileName: String,
     val byteCount: Long,
     val bitrate: Int?,
@@ -477,7 +477,6 @@ class MeloXDownloadStore private constructor(private val context: Context) {
                 .url(downloadUrl)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36")
                 .header("Referer", "https://music.163.com/")
-                .header("X-MeloX-Usage", "download")
                 .build()
 
             val result = withContext(Dispatchers.IO) {
@@ -592,7 +591,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
             }
             val record = MeloXDownloadedSong(
                 song = resolvedSong,
-                quality = source.quality,
+                quality = source.quality ?: quality,
                 fileName = finalName,
                 byteCount = received,
                 bitrate = source.bitrate,
@@ -676,7 +675,6 @@ class MeloXDownloadStore private constructor(private val context: Context) {
                 val request = Request.Builder()
                     .url(url)
                     .header("User-Agent", "Mozilla/5.0")
-                    .header("X-MeloX-Usage", "artwork")
                     .build()
                 http.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw IOException("封面下载失败：HTTP ${response.code}")
@@ -805,8 +803,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
             }
             restored += MeloXDownloadedSong(
                 song = song,
-                quality = if (value.has("quality") && value.isNull("quality")) null
-                else MusicQuality.fromApiLevel(value.optString("quality")) ?: MusicQuality.Standard,
+                quality = MusicQuality.fromApiLevel(value.optString("quality")) ?: MusicQuality.Standard,
                 fileName = fileName,
                 byteCount = if (storageUri != null) value.optLong("byteCount", 0L) else file.length(),
                 bitrate = value.optInt("bitrate", -1).takeIf { it > 0 },
@@ -847,7 +844,7 @@ class MeloXDownloadStore private constructor(private val context: Context) {
                     .put("album", record.song.album)
                     .put("artworkUrl", record.song.artworkUrl ?: "")
                     .put("durationMs", record.song.durationMs)
-                    .put("quality", record.quality?.apiLevel ?: JSONObject.NULL)
+                    .put("quality", record.quality.apiLevel)
                     .put("fileName", record.fileName)
                     .put("storageUri", record.storageUri ?: "")
                     .put("byteCount", record.byteCount)

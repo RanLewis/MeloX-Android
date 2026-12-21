@@ -62,7 +62,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
-import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.network.MeloXPodcast
 import com.lladlam.melox.core.network.MeloXPodcastCategory
@@ -508,7 +507,7 @@ private fun PodcastSection(
                                     .clip(RoundedCornerShape(18.dp)),
                             ) {
                                 AsyncImage(
-                                    model = thumbnailArtwork(podcast.artworkUrl),
+                                    model = podcast.artworkUrl,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
@@ -698,7 +697,7 @@ private fun PodcastDetail(
             MeloXGlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AsyncImage(
-                        model = thumbnailArtwork(podcast.artworkUrl),
+                        model = podcast.artworkUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         // 与卡片封面共享同一个 key ⇒ 一镜到底。size/clip 保持在共享元素之后。
@@ -761,7 +760,7 @@ private fun PodcastProgramRow(program: MeloXPodcastProgram, onClick: () -> Unit)
     MeloXGlassCard(Modifier.fillMaxWidth(), onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
-                model = thumbnailArtwork(program.artworkUrl),
+                model = program.artworkUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)),

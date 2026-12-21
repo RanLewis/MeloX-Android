@@ -43,8 +43,15 @@ object MeloXNetworkQualityMonitor {
     }
 
     private fun apply(context: Context) {
-        val quality = MeloXNetworkQualityPolicy.effectiveQuality(context)
+        val quality = if (MeloXNetworkQualityPolicy.isEnabled(context)) {
+            MeloXNetworkQualityPolicy.effectiveQuality(context)
+        } else {
+            com.lladlam.melox.core.audio.MusicQualityPreferences.read(context)
+        }
         if (quality == MusicQualityRuntime.selected) return
+        MusicQualityRuntime.selected = quality
+        MusicQualityRuntime.clear()
+        ProviderPlaybackQualityRuntime.clear()
         runCatching { PlaybackCommands.applyNetworkQuality(context, quality) }
             .onFailure { Log.w(TAG, "Unable to apply network quality $quality", it) }
     }

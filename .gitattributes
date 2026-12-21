@@ -1,2 +1,0 @@
-# Preserve the published bytes for the model index checksum test.
-android/app/src/test/resources/autosync/android-models-beta4.json text eol=lf

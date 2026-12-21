@@ -18,12 +18,6 @@ fun rememberMeloXFontFamily(context: Context): FontFamily {
     val useSystemFont = com.lladlam.melox.ui.settings.MeloXSettingsRuntime.systemFontEnabled
     val revision = MeloXPingFangFont.revision
     return remember(context, useSystemFont, revision) {
-        val family = if (useSystemFont) null else MeloXPingFangFont.fontFamily(context)
-        android.util.Log.i("MeloXFont", "ui=" + when {
-            useSystemFont -> "system"
-            family != null -> "PingFangSC"
-            else -> "system-fallback"
-        })
-        family ?: FontFamily.Default
+        if (useSystemFont) FontFamily.Default else MeloXPingFangFont.fontFamily(context) ?: FontFamily.Default
     }
 }

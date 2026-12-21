@@ -572,8 +572,7 @@ private fun EvaHorizontalText(
     fontScale: Float,
 ) {
     val isLatin = EvaLayoutEngine.isPredominantlyLatin(block.text)
-    val lyricFont = rememberPlayerLyricFont()
-    val fontSizePx = blockHeight * .94f * block.sizeScale * fontScale.coerceIn(.78f, 1.35f) * lyricFont.scale
+    val fontSizePx = blockHeight * .94f * block.sizeScale * fontScale.coerceIn(.78f, 1.35f)
     val glyphWidth = if (isLatin) .63f else .94f
     val naturalWidth = (fontSizePx * glyphWidth * block.text.codePointCount(0, block.text.length)).coerceAtLeast(1f)
     val fitted = min(block.widthScale, blockWidth / naturalWidth).coerceAtLeast(.18f)
@@ -584,8 +583,8 @@ private fun EvaHorizontalText(
         maxLines = 1,
         softWrap = false,
         style = TextStyle(
-            fontFamily = lyricFont.family ?: FontFamily.Serif,
-            fontWeight = lyricFont.weight(FontWeight.Black),
+            fontFamily = if (isLatin) FontFamily.Serif else FontFamily.Serif,
+            fontWeight = FontWeight.Black,
             fontSize = with(density) { fontSizePx.toSp() },
             letterSpacing = with(density) { (-fontSizePx * if (isLatin) .035f else .065f).toSp() },
             shadow = Shadow(evaGlow.copy(alpha = .82f), blurRadius = 9f),
@@ -610,11 +609,10 @@ private fun EvaVerticalText(
 ) {
     val characters = block.text.codePoints().toArray().map { String(Character.toChars(it)) }
     if (characters.isEmpty()) return
-    val lyricFont = rememberPlayerLyricFont()
     val fontSizePx = min(
         blockWidth * 1.05f,
         blockHeight / characters.size * 1.14f,
-    ) * block.sizeScale * fontScale.coerceIn(.78f, 1.35f) * lyricFont.scale
+    ) * block.sizeScale * fontScale.coerceIn(.78f, 1.35f)
     val density = LocalDensity.current
     Column(
         modifier = Modifier.graphicsLayer {
@@ -633,8 +631,8 @@ private fun EvaVerticalText(
                 color = evaWarmWhite,
                 maxLines = 1,
                 style = TextStyle(
-                    fontFamily = lyricFont.family ?: FontFamily.Serif,
-                    fontWeight = lyricFont.weight(FontWeight.Black),
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Black,
                     fontSize = with(density) { fontSizePx.toSp() },
                     lineHeight = with(density) { (fontSizePx * .87f).toSp() },
                     shadow = Shadow(evaGlow.copy(alpha = .82f), blurRadius = 9f),
@@ -651,7 +649,6 @@ private fun EvaFooter(
     line: LyricLine,
     onSeek: () -> Unit,
 ) {
-    val lyricFont = rememberPlayerLyricFont()
     Column(
         Modifier.fillMaxWidth().clickable(onClick = onSeek),
         verticalArrangement = Arrangement.Center,
@@ -669,9 +666,9 @@ private fun EvaFooter(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             style = TextStyle(
-                fontFamily = lyricFont.family ?: FontFamily.Serif,
-                fontWeight = lyricFont.weight(FontWeight.Black),
-                fontSize = (24 * lyricFont.scale).sp,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Black,
+                fontSize = 24.sp,
                 lineHeight = 27.sp,
                 letterSpacing = (-.8).sp,
                 shadow = Shadow(evaGlow.copy(alpha = .72f), blurRadius = 7f),

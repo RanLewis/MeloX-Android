@@ -61,7 +61,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.glass.MeloXSymbolIcon
@@ -257,7 +256,7 @@ fun SonifySongRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AsyncImage(
-            model = thumbnailArtwork(song.artworkUrl),
+            model = song.artworkUrl,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(52.dp).clip(RoundedCornerShape(3.5.dp)),

@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.sp
 import com.lladlam.melox.ui.glass.MeloXGlasmioComponents
 import io.github.neoruaa.glasmio.ui.GlasmioMessageBubble
 import coil3.compose.AsyncImage
-import com.lladlam.melox.core.network.thumbnailArtwork
 import com.kyant.shapes.Capsule
 import com.lladlam.melox.R
 import com.lladlam.melox.core.account.NeteaseSessionStore
@@ -752,7 +751,7 @@ private fun MessageBubble(
 private fun MessageResourceCard(resource: MeloXPrivateMessageResource, outgoing: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         AsyncImage(
-            model = thumbnailArtwork(resource.artworkUrl),
+            model = resource.artworkUrl,
             contentDescription = null,
             modifier = Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)),
         )

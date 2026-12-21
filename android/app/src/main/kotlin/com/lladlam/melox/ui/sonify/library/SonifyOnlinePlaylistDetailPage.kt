@@ -12,7 +12,6 @@
  * provider-neutral playback/menu actions are used instead.
  */
 package com.lladlam.melox.ui.sonify.library
-import com.lladlam.melox.ui.glass.MeloXGlassHeaderScrimToolbarHeight
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -49,8 +48,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop as glasmioLayerBackdrop
-import io.github.neoruaa.glasmio.glass.trackBackdropPosition as glasmioTrackBackdropPosition
+import com.kyant.backdrop.backdrops.layerBackdrop
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.ui.glass.MeloXSymbol
 import com.lladlam.melox.ui.sonify.IndexedListResult
@@ -185,11 +183,9 @@ internal fun SonifyOnlinePlaylistDetailPage(
                     state = state,
                     modifier = Modifier
                         .fillMaxSize()
-                        .glasmioLayerBackdrop(titleBackdrop)
-                        .glasmioTrackBackdropPosition(titleBackdrop)
+                        .layerBackdrop(titleBackdrop)
                         .background(pageColor),
-                    // 顶栏高与 `MeloXGlassHeaderScrimToolbarHeight` 同口径（54dp → 62dp）。
-                    contentPadding = PaddingValues(bottom = 18.dp, top = MeloXGlassHeaderScrimToolbarHeight),
+                    contentPadding = PaddingValues(bottom = 18.dp, top = 54.dp),
                 ) {
                     item("PlaylistHeader") {
                         val playlist = data
@@ -357,7 +353,7 @@ internal fun SonifyOnlinePlaylistDetailPage(
                         .align(Alignment.CenterEnd)
                         .sonifyStatusBarsPadding()
                         .navigationBarsPadding()
-                        .padding(top = MeloXGlassHeaderScrimToolbarHeight, bottom = 110.dp, end = 2.dp),
+                        .padding(top = 54.dp, bottom = 110.dp, end = 2.dp),
                 )
             }
         }

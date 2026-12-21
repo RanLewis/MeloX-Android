@@ -129,8 +129,7 @@ object QQMusicQrcLyricsParser {
                 )
             },
             source = LyricSource.QQMusic,
-            quality = if (primaryLines.any { it.syllables.isNotEmpty() }) LyricQuality.WordSynchronized
-                else LyricQuality.LineSynchronized,
+            quality = LyricQuality.WordSynchronized,
         )
     }
 
@@ -185,7 +184,6 @@ object QQMusicQrcLyricsParser {
                         durationMs = lineDuration,
                         text = text,
                         syllables = syllables,
-                        timingKind = if (syllables.isEmpty()) LyricTimingKind.LineSynchronized else LyricTimingKind.Precise,
                         agent = LyricAgent("qrc-${alignment.name}", alignment.name, alignment),
                     )
             }

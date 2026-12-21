@@ -36,7 +36,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import com.lladlam.melox.core.network.thumbnailArtwork
 import com.lladlam.melox.core.download.MeloXActiveDownload
 import com.lladlam.melox.core.download.MeloXDownloadStore
 import com.lladlam.melox.core.download.MeloXProviderActiveDownload
@@ -185,7 +184,7 @@ private fun DownloadProgressSection(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
-                model = thumbnailArtwork(item.song.artworkUrl),
+                model = item.song.artworkUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(46.dp).clip(RoundedCornerShape(7.dp)),
@@ -266,7 +265,7 @@ private fun ProviderDownloadProgressSection(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AsyncImage(
-                model = thumbnailArtwork(artworkUrl),
+                model = artworkUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(46.dp).clip(RoundedCornerShape(7.dp)),
