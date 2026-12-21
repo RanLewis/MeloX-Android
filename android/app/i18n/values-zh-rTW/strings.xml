@@ -1442,7 +1442,6 @@
     <string name="settings_chase_gradient">追趕速度梯度</string>
     <string name="settings_cascade_duration">位移收束時長</string>
     <string name="settings_seconds_2f">%1$.2f 秒</string>
-    <string name="settings_snap_threshold">瞬移閾值</string>
     <string name="home_cat_for_you_short">推薦</string>
     <string name="home_cat_charts">排行榜</string>
     <string name="home_cat_picks_short">精品</string>
