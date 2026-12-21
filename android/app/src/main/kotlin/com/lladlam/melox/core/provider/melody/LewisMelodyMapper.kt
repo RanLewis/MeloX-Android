@@ -59,9 +59,12 @@ internal object LewisMelodyMapper {
             )
         }
 
+        val aliases = song.array("alia")?.strings().orEmpty()
+
         return MusicTrack(
             id = MusicResourceId(MusicSource.Lewis, numericId.toString()),
             title = song.str("name").ifBlank { "未知曲目" },
+            aliases = aliases,
             artists = artists.ifEmpty { listOf(MusicArtistRef(name = "未知歌手")) },
             album = albumName.takeIf { it.isNotBlank() }?.let { name ->
                 MusicAlbumRef(

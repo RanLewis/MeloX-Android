@@ -38,6 +38,15 @@ internal fun JSONArray.objects(): List<JSONObject> {
     return result
 }
 
+internal fun JSONArray.strings(): List<String> {
+    val result = ArrayList<String>(length())
+    for (index in 0 until length()) {
+        val value = opt(index)
+        if (value is String && value.isNotBlank()) result.add(value.trim())
+    }
+    return result
+}
+
 internal fun JSONArray.longs(): List<Long> {
     val result = ArrayList<Long>(length())
     for (index in 0 until length()) {

@@ -180,9 +180,17 @@ data class MusicTrack(
     /** Optional source-local identifier for the track within its album. */
     val albumTrackId: String? = null,
     val isrc: String? = null,
+    /** Backend `alia` aliases; shown after the title in a dimmer style. */
+    val aliases: List<String> = emptyList(),
 ) {
     val artistText: String
         get() = artists.joinToString(" / ") { it.name }.ifBlank { "未知歌手" }
+
+    /** 主标题后拼接别名（后端 `alia`），供只接受纯文本的组件（如跑马灯）使用。 */
+    val displayTitle: String
+        get() = aliases.firstOrNull(String::isNotBlank)
+            ?.let { "$title  ·  $it" }
+            ?: title
 }
 
 /** Provider-neutral playlist card used by Home and Library experiences. */

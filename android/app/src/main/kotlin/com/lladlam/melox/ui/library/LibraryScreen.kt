@@ -1251,7 +1251,7 @@ private fun MeloXLibraryDownloadsPage(downloads: MeloXDownloadStore) {
       val progress = providerDownloads.progressFor(attempt.track.id)
       val preparingLabel = stringResource(R.string.library_preparing)
       Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-          Text(attempt.track.title, style = MaterialTheme.typography.titleSmall)
+          Text(attempt.track.displayTitle, style = MaterialTheme.typography.titleSmall)
           Text(attempt.track.id.sourceId.value, style = MaterialTheme.typography.bodySmall)
           val statusText = when {
               failure != null -> failure
@@ -1472,7 +1472,7 @@ private fun MeloXLibraryDownloadsPage(downloads: MeloXDownloadStore) {
                   modifier = Modifier.size(48.dp).clip(RoundedCornerShape(9.dp)),
               )
               Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                  Text(item.track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                  Text(item.track.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                   Text(
                       "${item.track.artistText} · ${item.track.id.sourceId.displayName}",
                       maxLines = 1,
@@ -2490,7 +2490,7 @@ private fun LocalRecommendationPlaylistScreen(onBack: () -> Unit) {
                     Text("${index + 1}", Modifier.width(38.dp), color = MaterialTheme.colorScheme.onBackground.copy(alpha = .45f), textAlign = TextAlign.Center)
                     AsyncImage(thumbnailArtwork(track.artworkUrl), null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)))
                     Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                        Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                        Text(track.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                         Text("${track.artistText} · ${track.id.sourceId.displayName}", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = MaterialTheme.colorScheme.onBackground.copy(alpha = .5f))
                     }
                 }
