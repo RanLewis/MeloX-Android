@@ -1,5 +1,7 @@
 package com.lladlam.melox.ui.provider
 
+import com.lladlam.melox.core.plugin.PluginUiSlot
+import com.lladlam.melox.ui.plugin.PluginUiEntries
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -66,7 +68,7 @@ import com.lladlam.melox.ui.account.SpotifyLoginScreen
 import com.lladlam.melox.ui.account.YouTubeLoginScreen
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
-import com.lladlam.melox.ui.glass.MeloXGlassDialog
+import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
 import com.lladlam.melox.ui.glass.MeloXIosGroupedList
 import com.lladlam.melox.ui.glass.MeloXIosListRow
@@ -323,6 +325,7 @@ fun ProviderServicesScreen(
         Spacer(Modifier.size(24.dp))
         ServicesSectionLabel(stringResource(R.string.provider_current_account))
         PluginServiceSection()
+        PluginUiEntries(PluginUiSlot.Services, compact = true)
         MeloXIosGroupedList(surfaceColor = MaterialTheme.colorScheme.surface) {
                 MeloXIosListRow(
                     title = currentSource.displayName,
@@ -542,39 +545,44 @@ fun ProviderServicesScreen(
 
     pendingAction?.let { (source, action) ->
         val isLogout = action == ServicesAccountAction.Logout
-        MeloXGlassDialog(visible = true, onDismiss = { pendingAction = null }) {
-            Text(if (isLogout) stringResource(R.string.provider_logout_confirm, source.displayName) else stringResource(R.string.provider_switch_confirm, source.displayName), style = MaterialTheme.typography.titleLarge)
+        MeloXAlertDialog(
+            visible = true,
+            onDismiss = { pendingAction = null },
+            title = if (isLogout) stringResource(R.string.provider_logout_confirm, source.displayName) else stringResource(R.string.provider_switch_confirm, source.displayName),
+        ) { close ->
             Text(
                 if (isLogout) stringResource(R.string.provider_logout_short_body) else stringResource(R.string.provider_switch_short_body),
                 modifier = Modifier.padding(top = 8.dp),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
             )
             Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MeloXGlassButton(onClick = { pendingAction = null }, modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.Plain) { Text(stringResource(R.string.action_cancel)) }
+                MeloXGlassButton(onClick = { close { pendingAction = null } }, modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.Plain) { Text(stringResource(R.string.action_cancel)) }
                 MeloXGlassButton(
                     onClick = {
-                        if (isLogout) accountManager.logout(source) else accountManager.prepareAccountSwitch(source)
-                        loginRevision++
-                        pendingAction = null
-                        if (!isLogout) {
-                            when (source) {
-                                MusicSource.Netease -> onNeteaseLogin()
-                                MusicSource.QQMusic -> showQQLogin = true
-                                MusicSource.Qishui -> showQishuiLogin = true
-                                MusicSource.Kugou -> Unit
-                                MusicSource.KugouLite -> showKugouLiteLogin = true
-                                MusicSource.Kuwo -> showKuwoLogin = true
-                                MusicSource.AppleMusic -> showAppleMusicLogin = true
-                                MusicSource.Bilibili -> showBilibiliLogin = true
-                                MusicSource.Spotify -> showSpotifyLogin = true
-                                MusicSource.YouTubeMusic -> showYouTubeLogin = true
-                                MusicSource.Jellyfin -> {
-                                    jellyfinError = null
-                                    jellyfinPassword = ""
-                                    showJellyfinDialog = true
+                        close {
+                            if (isLogout) accountManager.logout(source) else accountManager.prepareAccountSwitch(source)
+                            loginRevision++
+                            pendingAction = null
+                            if (!isLogout) {
+                                when (source) {
+                                    MusicSource.Netease -> onNeteaseLogin()
+                                    MusicSource.QQMusic -> showQQLogin = true
+                                    MusicSource.Qishui -> showQishuiLogin = true
+                                    MusicSource.Kugou -> Unit
+                                    MusicSource.KugouLite -> showKugouLiteLogin = true
+                                    MusicSource.Kuwo -> showKuwoLogin = true
+                                    MusicSource.AppleMusic -> showAppleMusicLogin = true
+                                    MusicSource.Bilibili -> showBilibiliLogin = true
+                                    MusicSource.Spotify -> showSpotifyLogin = true
+                                    MusicSource.YouTubeMusic -> showYouTubeLogin = true
+                                    MusicSource.Jellyfin -> {
+                                        jellyfinError = null
+                                        jellyfinPassword = ""
+                                        showJellyfinDialog = true
+                                    }
+                                    MusicSource.Lewis -> showLewisLogin = true
+                                    MusicSource.Local -> Unit
                                 }
-                                MusicSource.Lewis -> showLewisLogin = true
-                                MusicSource.Local -> Unit
                             }
                         }
                     },
@@ -601,125 +609,119 @@ fun ProviderServicesScreen(
             onDismiss = { showThirdPartySourceAgreement = false },
         )
     }
-    if (showLxImportDialog) {
-        MeloXGlassDialog(visible = true, onDismiss = { showLxImportDialog = false }) {
-            Text(stringResource(R.string.provider_import_lx), style = MaterialTheme.typography.titleLarge)
-            Text(
-                stringResource(R.string.provider_import_lx_hint),
-                modifier = Modifier.padding(top = 8.dp),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-            )
+    MeloXAlertDialog(visible = showLxImportDialog, onDismiss = { showLxImportDialog = false }, title = stringResource(R.string.provider_import_lx)) {
+        Text(
+            stringResource(R.string.provider_import_lx_hint),
+            modifier = Modifier.padding(top = 8.dp),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+        )
+        MeloXGlassButton(
+            // Android file providers often label .js as application/javascript,
+            // octet-stream, or provide no MIME type at all.
+            onClick = { lxFileLauncher.launch(arrayOf("*/*")) },
+            modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+            style = MeloXGlassButtonStyle.BorderedProminent,
+        ) { Text(stringResource(R.string.provider_import_local)) }
+        MeloXGlassTextField(
+            value = lxImportUrl,
+            onValueChange = { lxImportUrl = it },
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            placeholder = "https://.../source.js",
+            singleLine = true,
+        )
+        lxImportError?.let {
+            Text(it, modifier = Modifier.padding(top = 7.dp), color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MeloXGlassButton(
-                // Android file providers often label .js as application/javascript,
-                // octet-stream, or provide no MIME type at all.
-                onClick = { lxFileLauncher.launch(arrayOf("*/*")) },
-                modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-                style = MeloXGlassButtonStyle.BorderedProminent,
-            ) { Text(stringResource(R.string.provider_import_local)) }
-            MeloXGlassTextField(
-                value = lxImportUrl,
-                onValueChange = { lxImportUrl = it },
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                placeholder = { Text("https://.../source.js") },
-                singleLine = true,
-            )
-            lxImportError?.let {
-                Text(it, modifier = Modifier.padding(top = 7.dp), color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MeloXGlassButton(
-                    onClick = { showLxImportDialog = false },
-                    modifier = Modifier.weight(1f),
-                    style = MeloXGlassButtonStyle.Plain,
-                ) { Text(stringResource(R.string.action_cancel)) }
-                MeloXGlassButton(
-                    onClick = {
-                        val url = lxImportUrl.trim()
-                        scope.launch {
-                            runCatching {
-                                require(url.startsWith("https://") || url.startsWith("http://")) { context.getString(R.string.provider_invalid_http) }
-                                val script = withContext(Dispatchers.IO) {
-                                    val request = okhttp3.Request.Builder().url(url).build()
-                                    val client = com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia
-                                        .newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
-                                    client.newCall(request).execute().use { response ->
-                                        if (!response.isSuccessful) error(context.getString(R.string.provider_download_failed, response.code))
-                                        require(response.body.contentLength() <= LxUserSourceStore.MaxScriptBytes &&
-                                            !response.body.source().request(LxUserSourceStore.MaxScriptBytes + 1)) {
-                                            "音乐源脚本过大（最大 9 MB）"
-                                        }
-                                        response.body.string()
+                onClick = { showLxImportDialog = false },
+                modifier = Modifier.weight(1f),
+                style = MeloXGlassButtonStyle.Plain,
+            ) { Text(stringResource(R.string.action_cancel)) }
+            MeloXGlassButton(
+                onClick = {
+                    val url = lxImportUrl.trim()
+                    scope.launch {
+                        runCatching {
+                            require(url.startsWith("https://") || url.startsWith("http://")) { context.getString(R.string.provider_invalid_http) }
+                            val script = withContext(Dispatchers.IO) {
+                                val request = okhttp3.Request.Builder().url(url).build()
+                                val client = com.lladlam.melox.core.network.MeloXHttpClient.thirdPartyAndMedia
+                                    .newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
+                                client.newCall(request).execute().use { response ->
+                                    if (!response.isSuccessful) error(context.getString(R.string.provider_download_failed, response.code))
+                                    require(response.body.contentLength() <= LxUserSourceStore.MaxScriptBytes &&
+                                        !response.body.source().request(LxUserSourceStore.MaxScriptBytes + 1)) {
+                                        "音乐源脚本过大（最大 9 MB）"
                                     }
+                                    response.body.string()
                                 }
-                                withContext(Dispatchers.IO) { LxUserSourceStore.import(context, script) }
-                            }.onSuccess {
-                                lxSources = LxUserSourceStore.list(context)
-                                lxImportUrl = ""
-                                showLxImportDialog = false
-                            }.onFailure { lxImportError = it.message ?: context.getString(R.string.provider_import_failed) }
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    style = MeloXGlassButtonStyle.BorderedProminent,
-                ) { Text(stringResource(R.string.provider_import)) }
-            }
+                            }
+                            withContext(Dispatchers.IO) { LxUserSourceStore.import(context, script) }
+                        }.onSuccess {
+                            lxSources = LxUserSourceStore.list(context)
+                            lxImportUrl = ""
+                            showLxImportDialog = false
+                        }.onFailure { lxImportError = it.message ?: context.getString(R.string.provider_import_failed) }
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                style = MeloXGlassButtonStyle.BorderedProminent,
+            ) { Text(stringResource(R.string.provider_import)) }
         }
     }
-    if (showJellyfinDialog) {
-        MeloXGlassDialog(visible = true, onDismiss = { if (!jellyfinBusy) showJellyfinDialog = false }) {
-            Text(stringResource(R.string.provider_connect_jellyfin), style = MaterialTheme.typography.titleLarge)
-            Text(stringResource(R.string.provider_jellyfin_hint), modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f), fontSize = 13.sp, lineHeight = 19.sp)
-            MeloXGlassTextField(jellyfinServerUrl, { jellyfinServerUrl = it }, Modifier.fillMaxWidth().padding(top = 12.dp), placeholder = { Text("https://music.example.com") }, singleLine = true)
-            MeloXGlassTextField(jellyfinUsername, { jellyfinUsername = it }, Modifier.fillMaxWidth().padding(top = 10.dp), placeholder = { Text(stringResource(R.string.provider_username)) }, singleLine = true)
-            MeloXGlassTextField(jellyfinPassword, { jellyfinPassword = it }, Modifier.fillMaxWidth().padding(top = 10.dp), placeholder = { Text(stringResource(R.string.provider_password)) }, singleLine = true)
-            Row(
-                Modifier.fillMaxWidth().padding(top = 10.dp).clickable { jellyfinTrustServer = !jellyfinTrustServer },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MeloXGlassToggle(checked = jellyfinTrustServer, onCheckedChange = { jellyfinTrustServer = it })
-                Text(
-                    stringResource(R.string.provider_jellyfin_insecure),
-                    modifier = Modifier.padding(start = 10.dp).weight(1f),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = .72f),
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                )
-            }
-            jellyfinError?.let { Text(it, Modifier.padding(top = 7.dp), color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MeloXGlassButton(onClick = { JellyfinSessionStore.clear(context); showJellyfinDialog = false }, modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.Plain) { Text(stringResource(R.string.provider_logout)) }
-                MeloXGlassButton(
-                    onClick = {
-                        // Only one connection attempt at a time, and the
-                        // credentials are captured here: editing the fields
-                        // while the request runs must not change (or let an
-                        // older response overwrite) the stored session.
-                        if (jellyfinBusy) return@MeloXGlassButton
-                        jellyfinBusy = true
-                        val requestUrl = jellyfinServerUrl.trim()
-                        val requestUser = jellyfinUsername.trim()
-                        val requestPassword = jellyfinPassword
-                        val requestTrust = jellyfinTrustServer
-                        scope.launch {
-                            runCatching {
-                                require(requestUrl.startsWith("http://") || requestUrl.startsWith("https://")) { context.getString(R.string.provider_invalid_server) }
-                                require(requestUser.isNotBlank()) { context.getString(R.string.provider_username_required) }
-                                withContext(Dispatchers.IO) {
-                                    JellyfinApiClient(
-                                        com.lladlam.melox.core.network.MeloXHttpClient.shared,
-                                        trustUserServer = requestTrust,
-                                    ).authenticate(requestUrl, requestUser, requestPassword)
-                                        .also { JellyfinSessionStore.write(context, it) }
-                                }
-                            }.onSuccess { jellyfinPassword = ""; jellyfinBusy = false; loginRevision++; showJellyfinDialog = false }
-                                .onFailure { jellyfinBusy = false; jellyfinError = it.message ?: context.getString(R.string.provider_jellyfin_failed) }
-                        }
-                    },
-                    modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.BorderedProminent,
-                ) { Text(if (jellyfinBusy) stringResource(R.string.provider_connecting) else stringResource(R.string.provider_connect)) }
-            }
+    MeloXAlertDialog(visible = showJellyfinDialog, dismissEnabled = !jellyfinBusy, onDismiss = { if (!jellyfinBusy) showJellyfinDialog = false }, title = stringResource(R.string.provider_connect_jellyfin)) {
+        Text(stringResource(R.string.provider_jellyfin_hint), modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f), fontSize = 13.sp, lineHeight = 19.sp)
+        MeloXGlassTextField(jellyfinServerUrl, { jellyfinServerUrl = it }, Modifier.fillMaxWidth().padding(top = 12.dp), placeholder = "https://music.example.com", singleLine = true)
+        MeloXGlassTextField(jellyfinUsername, { jellyfinUsername = it }, Modifier.fillMaxWidth().padding(top = 10.dp), placeholder = stringResource(R.string.provider_username), singleLine = true)
+        MeloXGlassTextField(jellyfinPassword, { jellyfinPassword = it }, Modifier.fillMaxWidth().padding(top = 10.dp), placeholder = stringResource(R.string.provider_password), singleLine = true)
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp).clickable { jellyfinTrustServer = !jellyfinTrustServer },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MeloXGlassToggle(checked = jellyfinTrustServer, onCheckedChange = { jellyfinTrustServer = it })
+            Text(
+                stringResource(R.string.provider_jellyfin_insecure),
+                modifier = Modifier.padding(start = 10.dp).weight(1f),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .72f),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+        }
+        jellyfinError?.let { Text(it, Modifier.padding(top = 7.dp), color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MeloXGlassButton(onClick = { JellyfinSessionStore.clear(context); showJellyfinDialog = false }, modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.Plain) { Text(stringResource(R.string.provider_logout)) }
+            MeloXGlassButton(
+                onClick = {
+                    // Only one connection attempt at a time, and the
+                    // credentials are captured here: editing the fields
+                    // while the request runs must not change (or let an
+                    // older response overwrite) the stored session.
+                    if (jellyfinBusy) return@MeloXGlassButton
+                    jellyfinBusy = true
+                    val requestUrl = jellyfinServerUrl.trim()
+                    val requestUser = jellyfinUsername.trim()
+                    val requestPassword = jellyfinPassword
+                    val requestTrust = jellyfinTrustServer
+                    scope.launch {
+                        runCatching {
+                            require(requestUrl.startsWith("http://") || requestUrl.startsWith("https://")) { context.getString(R.string.provider_invalid_server) }
+                            require(requestUser.isNotBlank()) { context.getString(R.string.provider_username_required) }
+                            withContext(Dispatchers.IO) {
+                                JellyfinApiClient(
+                                    com.lladlam.melox.core.network.MeloXHttpClient.shared,
+                                    trustUserServer = requestTrust,
+                                ).authenticate(requestUrl, requestUser, requestPassword)
+                                    .also { JellyfinSessionStore.write(context, it) }
+                            }
+                        }.onSuccess { jellyfinPassword = ""; jellyfinBusy = false; loginRevision++; showJellyfinDialog = false }
+                            .onFailure { jellyfinBusy = false; jellyfinError = it.message ?: context.getString(R.string.provider_jellyfin_failed) }
+                    }
+                },
+                modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.BorderedProminent,
+            ) { Text(if (jellyfinBusy) stringResource(R.string.provider_connecting) else stringResource(R.string.provider_connect)) }
         }
     }
 }

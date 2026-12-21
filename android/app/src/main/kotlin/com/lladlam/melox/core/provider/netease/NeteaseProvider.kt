@@ -1,5 +1,6 @@
 package com.lladlam.melox.core.provider.netease
 
+import android.content.Context
 import com.lladlam.melox.core.audio.MusicQuality
 import com.lladlam.melox.core.audio.NeteaseQualityClient
 import com.lladlam.melox.core.account.NeteaseSessionStore
@@ -34,7 +35,8 @@ import okhttp3.OkHttpClient
 class NeteaseProvider(
     private val cookieProvider: () -> String = { "" },
     private val httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
-) : MusicProvider, SearchCapability, LyricsCapability, PlaybackCapability, LocalAggregationCapability {
+    private val context: Context? = null,
+) : MusicProvider, SearchCapability, LyricsCapability, PlaybackCapability, com.lladlam.melox.core.music.provider.DownloadCapability, LocalAggregationCapability {
     override val source: MusicSource = MusicSource.Netease
     override val displayName: String = source.displayName
     override val capabilities: Set<MusicCapability> = setOf(
@@ -73,15 +75,9 @@ class NeteaseProvider(
         pageSize: Int,
     ): MusicPage<MusicTrack> {
         if (page < 1) return MusicPage(emptyList(), 1, pageSize.coerceAtLeast(1), 0)
-        // Current NeteaseSearchClient mirrors the iOS first-page path. Keep it
-        // untouched during the no-behaviour-change migration; pagination can be
-        // delegated to NeteaseUniversalSearchClient when UI starts requesting it.
-        if (page > 1) return MusicPage(emptyList(), page, pageSize.coerceAtLeast(1), null, false)
-        val size = pageSize.coerceIn(1, 50)
-        // The original NetEase SearchScreen enriches missing artwork after search.
-        // Unified search must do the same before mapping into provider-neutral tracks,
-        // otherwise the Compose row receives a blank artwork URL.
-        val songs = searchClient.ensureArtwork(searchClient.searchSongs(query, size)).map { song ->
+        val result = context?.let { LegacyNeteaseSearch.search(it, query, page, pageSize) }
+            ?: searchClient.searchSongPage(query, page, pageSize)
+        val songs = searchClient.ensureArtwork(result.items, authenticated = false).map { song ->
             MusicTrack(
                 id = MusicResourceId(MusicSource.Netease, song.id.toString()),
                 title = song.name,
@@ -103,10 +99,10 @@ class NeteaseProvider(
         }
         return MusicPage(
             items = songs,
-            page = page,
-            pageSize = size,
-            total = null,
-            hasMore = songs.size >= size,
+            page = result.page,
+            pageSize = result.pageSize,
+            total = result.total,
+            hasMore = result.hasMore,
         )
     }
 
@@ -141,12 +137,20 @@ class NeteaseProvider(
             )
         }
 
+    override suspend fun resolveDownload(track: MusicTrack, quality: AudioQualityTier): PlaybackResolution =
+        withContext(Dispatchers.IO) {
+            val result = qualityClient.downloadSourceBlocking(track.requireNeteaseId(), quality.toNeteaseQuality())
+            PlaybackResolution.Playable(result.url, requestedQuality = quality, actualQuality = result.quality?.toTier(),
+                bitrate = result.bitrate, format = result.format)
+        }
+
     override suspend fun resolvePlayback(
         track: MusicTrack,
         quality: AudioQualityTier,
     ): PlaybackResolution = withContext(Dispatchers.IO) {
         val requested = quality.toNeteaseQuality()
-        val result = qualityClient.playbackSourceBlocking(track.requireNeteaseId(), requested)
+        val songId = track.requireNeteaseId()
+        val result = qualityClient.playbackSourceBlocking(songId, requested)
         PlaybackResolution.Playable(
             url = result.url,
             requestedQuality = quality,
@@ -181,6 +185,7 @@ private fun MusicQuality.toTier(): AudioQualityTier = when (this) {
     MusicQuality.Lossless -> AudioQualityTier.Lossless
     MusicQuality.HiResolution -> AudioQualityTier.HiResolution
     MusicQuality.HighDefinitionSurround,
-    MusicQuality.ImmersiveSurround -> AudioQualityTier.Immersive
+    MusicQuality.ImmersiveSurround,
+    MusicQuality.Dolby -> AudioQualityTier.Immersive
     MusicQuality.UltraClearMaster -> AudioQualityTier.Master
 }

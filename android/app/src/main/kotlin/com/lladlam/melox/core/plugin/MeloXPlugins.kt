@@ -45,7 +45,7 @@ object MeloXPlugins {
                 plugin.manifest.capabilities.forEach { capability ->
                     require(available.containsAll(capability.methods)) { "declared plugin method is missing: ${capability.wireName}" }
                 }
-                PluginManager.LoadedProvider(PluginMusicProvider(plugin.manifest, runtime), runtime)
+                PluginManager.LoadedProvider(PluginMusicProvider(plugin.manifest, runtime, plugin.archiveSha256), runtime)
             } catch (error: Throwable) { runtime.close(); throw error }
         },
         readPersistentDiagnostics = { source -> PluginDiagnostics(app, source).lines() },

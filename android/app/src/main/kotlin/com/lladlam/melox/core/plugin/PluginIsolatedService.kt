@@ -158,6 +158,30 @@ class PluginIsolatedService : Service() {
                 apiVersion: 1, platform: 'android',
                 get account() { return account; },
                 http: Object.freeze({request: request => callHost({operation:'http', request})}),
+                localMedia: Object.freeze({
+                  search: (query, page, pageSize) => callHost({operation:'localMedia.search', query, page, pageSize}),
+                  lyrics: id => callHost({operation:'localMedia.lyrics', id}),
+                  isFavorite: id => callHost({operation:'localMedia.isFavorite', id}),
+                  setFavorite: (id, favorite) => callHost({operation:'localMedia.setFavorite', id, favorite}),
+                  playlist: () => callHost({operation:'localMedia.playlist'}),
+                  albums: () => callHost({operation:'localMedia.albums'}),
+                  artists: () => callHost({operation:'localMedia.artists'}),
+                  scan: () => callHost({operation:'localMedia.scan'}),
+                  recognize: id => callHost({operation:'localMedia.recognize', id})
+                }),
+                auth: Object.freeze({
+                  commitSession: spec => callHost({operation:'auth.commitSession', spec}),
+                  signOut: () => callHost({operation:'auth.signOut'}),
+                  clearJar: () => callHost({operation:'auth.clearJar'})
+                }),
+                media: Object.freeze({durationMs: url => callHost({operation:'media.durationMs', url})}),
+                lan: Object.freeze({
+                  origin: () => callHost({operation:'lan.origin'}),
+                  signedIn: () => callHost({operation:'lan.signedIn'}),
+                  sha256: value => callHost({operation:'lan.sha256', value}),
+                  signIn: value => callHost({operation:'lan.signIn', value}),
+                  signOut: () => callHost({operation:'lan.signOut'})
+                }),
                 storage: Object.freeze({
                   get: key => callHost({operation:'storage.get', key}),
                   set: (key, value) => callHost({operation:'storage.set', key, value}),

@@ -1,8 +1,10 @@
 package com.lladlam.melox.core.provider.qqmusic
 
+import android.content.Context
 import com.lladlam.melox.core.lyrics.withoutPlaceholderLyrics
 
 import com.lladlam.melox.core.lyrics.LyricsDocument
+import com.lladlam.melox.core.lyrics.withoutPlaceholderLyrics
 import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MusicAccountSummary
 import com.lladlam.melox.core.music.model.MusicAlbumDetail
@@ -17,6 +19,8 @@ import com.lladlam.melox.core.music.model.MusicRankingSummary
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.PlaybackResolution
+import com.lladlam.melox.core.music.provider.AccountProfileCapability
+import com.lladlam.melox.core.music.provider.ProviderAccountProfile
 import com.lladlam.melox.core.music.provider.AlbumCapability
 import com.lladlam.melox.core.music.provider.ArtistCapability
 import com.lladlam.melox.core.music.provider.CatalogSearchCapability
@@ -36,6 +40,8 @@ import okhttp3.OkHttpClient
 class QQMusicProvider(
     sessionProvider: () -> QQMusicSession = { QQMusicSession("", "", "") },
     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    saveRefreshedSession: ((QQMusicSession, QQMusicSession) -> Boolean)? = null,
+    private val context: Context? = null,
 ) : MusicProvider,
     SearchCapability,
     CatalogSearchCapability,
@@ -44,6 +50,7 @@ class QQMusicProvider(
     FavoriteCapability,
     HomeFeedCapability,
     UserLibraryCapability,
+    AccountProfileCapability,
     PlaylistCapability,
     RankingCapability,
     AlbumCapability,
@@ -64,46 +71,63 @@ class QQMusicProvider(
         MusicCapability.Rankings,
     )
 
+    private val authenticatedClient = if (saveRefreshedSession == null) httpClient else {
+        httpClient.newBuilder().addInterceptor(
+            QQMusicCredentialInterceptor(httpClient, sessionProvider, saveRefreshedSession),
+        ).build()
+    }
+
     private val api = QQMusicApiClient(
         sessionProvider = sessionProvider,
-        httpClient = httpClient,
+        httpClient = authenticatedClient,
     )
     private val richLyrics = QQMusicRichLyricsClient(
         sessionProvider = sessionProvider,
-        httpClient = httpClient,
+        httpClient = authenticatedClient,
     )
     private val playback = QQMusicPlaybackVkeyClient(
         sessionProvider = sessionProvider,
-        httpClient = httpClient,
+        httpClient = authenticatedClient,
     )
     private val favorites = QQMusicFavoriteClient(
         sessionProvider = sessionProvider,
-        httpClient = httpClient,
+        httpClient = authenticatedClient,
     )
     private val playlists = QQMusicPlaylistClient(
         sessionProvider = sessionProvider,
-        httpClient = httpClient,
+        httpClient = authenticatedClient,
     )
     private val rankings = QQMusicRankingClient(
         sessionProvider = sessionProvider,
-        httpClient = httpClient,
+        httpClient = authenticatedClient,
     )
     private val catalog = QQMusicCatalogClient(
         sessionProvider = sessionProvider,
-        httpClient = httpClient,
+        httpClient = authenticatedClient,
     )
 
     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
         catalog.searchTracks(query, page, pageSize)
 
     override suspend fun searchPlaylists(query: String, page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
-        catalog.searchPlaylists(query, page, pageSize)
+        LegacyQQMusicCatalog.search(context, MusicCapability.Playlists, page, pageSize,
+            fetch = { provider, index, size -> provider.searchPlaylists(query, index, size) },
+            remap = { row, legacyId -> row.copy(id = legacyId(row.id), isEditable = null) },
+        ) ?: catalog.searchPlaylists(query, page, pageSize)
 
     override suspend fun searchAlbums(query: String, page: Int, pageSize: Int): MusicPage<MusicAlbumSummary> =
-        catalog.searchAlbums(query, page, pageSize)
+        LegacyQQMusicCatalog.search(context, MusicCapability.Albums, page, pageSize,
+            fetch = { provider, index, size -> provider.searchAlbums(query, index, size) },
+            remap = { row, legacyId ->
+                row.copy(id = legacyId(row.id), artists = row.artists.map { it.copy(id = it.id?.let(legacyId)) })
+            },
+        ) ?: catalog.searchAlbums(query, page, pageSize)
 
     override suspend fun searchArtists(query: String, page: Int, pageSize: Int): MusicPage<MusicArtistSummary> =
-        catalog.searchArtists(query, page, pageSize)
+        LegacyQQMusicCatalog.search(context, MusicCapability.Artists, page, pageSize,
+            fetch = { provider, index, size -> provider.searchArtists(query, index, size) },
+            remap = { row, legacyId -> row.copy(id = legacyId(row.id)) },
+        ) ?: catalog.searchArtists(query, page, pageSize)
 
     override suspend fun lyrics(track: MusicTrack): LyricsDocument {
         val rich = runCatching { richLyrics.lyrics(track) }
@@ -159,6 +183,16 @@ class QQMusicProvider(
         newSongLimit: Int,
         rankingLimit: Int,
     ): MusicHomeFeed = api.homeFeed(playlistLimit, newSongLimit, rankingLimit)
+
+    override suspend fun accountProfile(): ProviderAccountProfile? = runCatching {
+        api.accountProfile().let { profile ->
+            ProviderAccountProfile(
+                id = profile.uin,
+                nickname = profile.nickname,
+                avatarUrl = profile.avatarUrl,
+            )
+        }
+    }.getOrNull()
 
     override suspend fun accountSummary(): MusicAccountSummary? = api.accountSummary()
 

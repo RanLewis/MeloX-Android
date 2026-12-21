@@ -68,12 +68,20 @@ class LocalRecognitionCoordinator(
         val enriched = matched?.let {
             NeteaseSearchClient(cookieProvider = { "" }).ensureArtwork(it)
         }
-        enriched?.let {
-            repository.updateRecognition(fileKey, it)
-            runCatching { AmlldbLyricsClient().lyrics(it.id) }
-                .getOrNull()
-                ?.let { lyrics -> repository.updateLyrics(fileKey, lyrics) }
+        val saved = enriched?.let { repository.updateRecognition(local, it) }
+        if (saved != null && enriched != null && saved.cachedLyrics == null) {
+            val lyrics = try {
+                AmlldbLyricsClient().lyrics(enriched.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            lyrics?.takeIf { it.lines.isNotEmpty() }?.let { repository.updateLyrics(saved, it) }
         }
-        return LocalRecognitionOutcome(repository.track(fileKey) ?: local, enriched)
+        val current = repository.track(fileKey) ?: local
+        return LocalRecognitionOutcome(current, enriched.takeIf {
+            saved != null && current.matchesFileSnapshot(saved) && current.recognizedNeteaseId == saved.recognizedNeteaseId
+        })
     }
 }

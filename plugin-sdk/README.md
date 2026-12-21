@@ -31,6 +31,12 @@ test token; `examples/resolver` demonstrates a resolver for a foreign NetEase tr
 using a UNM-compatible `/match` service. See [catalog/authentication integration](../docs/plugin-system/05-capabilities-and-authentication.md)
 for method signatures, account management, OAuth2/PKCE setup and limits.
 
+Plugins that declare `playlistWrite` supply `writablePlaylists(page, pageSize, host)` and
+`addTrackToPlaylist(track, playlistId, host)`. List only playlists the active account can
+edit. Use the playlist's source-local ID and resolve without a value after a successful
+write. Propagate upstream refusal as a plugin error. This capability requires a host
+that recognizes `playlistWrite`.
+
 ## Build a plugin
 
 Node.js 20+ is recommended. From this directory:
@@ -92,8 +98,9 @@ is currently marked private and has not been published to npm.
 - `apiVersion`: `1`.
 - `platform`: `android`, `windows` or `web`; the current Android host supplies
   `android`. Windows/Web transports are not implemented in this repository.
-- `http.request({url, method?, headers?, body?, credential?})`: Promise of `{status, headers,
-  body}`; body is UTF-8 text, not a browser `Response`. GET/POST only. HTTP error
+- `http.request({url, method?, headers?, body?, maxResponseBytes?, credential?})`: Promise of `{status, headers,
+  body}`; body is UTF-8 text. Response bodies default to 64 KiB. `maxResponseBytes` requests a limit from
+  1 to 96 KiB. The serialized host response must fit within 128 KiB. HTTP error
   statuses are returned; transport/policy failures reject. Cookies are not managed
   globally, and response `Set-Cookie` is not exposed.
 - `account`: selected opaque `{id, displayName}` or `null`; never contains tokens.
@@ -161,3 +168,7 @@ NetEase. Downgrading to older MeloX releases is **not** validated as lossless.
 See [protocol](../docs/plugin-system/03-protocol-v1.md),
 [runtime/security](../docs/plugin-system/04-runtime-and-security.md) and
 [remaining work](../docs/plugin-system/remaining-work.md).
+
+### 界面扩展
+
+声明可选的 `ui` 能力与 `contributions`，实现 `uiPage` 和 `uiAction` 后，宿主可渲染插件页面并派发操作。查看 [界面示例](examples/ui/README.md) 和 [V1 界面协议](../docs/plugin-system/03-protocol-v1.md#声明式界面扩展)。

@@ -12,7 +12,9 @@ import com.lladlam.melox.core.plugin.PluginMusicProvider
 import java.io.IOException
 
 internal data class PluginMediaRequest(val provider: PluginMusicProvider, val registry: MusicProviderRegistry, val generation: Long,
-    val credentialRequested: Boolean = false, val reResolve: (() -> DataSpec)? = null)
+    val credentialRequested: Boolean = false, val reResolve: (() -> DataSpec)? = null,
+    val localTrackId: String? = null,
+    val remainsApproved: () -> Boolean = { true })
 
 /** Applies plugin network policy to actual Media3 socket opens, not just resolved URL strings. */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -35,10 +37,16 @@ class PluginMediaDataSource(private val fallback: DataSource.Factory) : DataSour
         try {
         val source = if (request != null) {
             checkEnabled(request)
-            val secure = request.provider.mediaBroker()
-            broker = secure
-            secure.authorizeMediaUrl(dataSpec.uri.toString())
-            OkHttpDataSource.Factory(secure.mediaClient(request.credentialRequested)).createDataSource()
+            val localId = request.localTrackId
+            if (localId != null) {
+                if (request.provider.localPlayback(localId) != dataSpec.uri) throw IOException("Local track no longer available")
+                fallback.createDataSource()
+            } else {
+                val secure = request.provider.mediaBroker(stillCurrent = request.remainsApproved)
+                broker = secure
+                secure.authorizeMediaUrl(dataSpec.uri.toString())
+                OkHttpDataSource.Factory(secure.mediaClient(request.credentialRequested)).createDataSource()
+            }
         } else fallback.createDataSource()
         delegate = source
         listeners.forEach(source::addTransferListener)
@@ -80,28 +88,32 @@ class PluginMediaDataSource(private val fallback: DataSource.Factory) : DataSour
     }
 
     private fun checkEnabled(request: PluginMediaRequest) {
-        if (request.registry.generation != request.generation || request.registry[request.provider.sourceId] !== request.provider)
+        if (!request.remainsApproved() || request.registry.generation != request.generation ||
+            request.registry[request.provider.sourceId] !== request.provider)
             throw IOException("Plugin media source changed or disabled")
     }
 
     private companion object { const val MAX_MEDIA_BYTES = 512L * 1024 * 1024 }
 }
 
+internal fun bypassMediaCache(uri: Uri): Boolean {
+    if (uri.scheme != "melox" || uri.host != "track") return false
+    val id = uri.pathSegments.firstOrNull()?.let(com.lladlam.melox.core.music.model.SourceId::parse) ?: return false
+    return id.builtIn == null || ProviderPlaybackRuntime.legacyPlugin(id) != null
+}
+
 /** Dynamic media bypasses the shared byte cache so disabling cannot be bypassed by a cache hit. */
 @androidx.annotation.OptIn(UnstableApi::class)
-class PluginCacheRoutingDataSource(
-    private val cached: DataSource.Factory,
-    private val uncached: DataSource.Factory,
+internal class PluginCacheRoutingDataSource(
+    private val routes: ResolvedMediaSources,
 ) : DataSource {
     private val listeners = mutableListOf<TransferListener>()
     private var delegate: DataSource? = null
     override fun addTransferListener(transferListener: TransferListener) { listeners.add(transferListener) }
     override fun open(dataSpec: DataSpec): Long {
         check(delegate == null)
-        val uri = dataSpec.uri
-        val identity = uri.pathSegments.firstOrNull()?.let(com.lladlam.melox.core.music.model.SourceId::parse)
-        val dynamic = uri.scheme == "melox" && uri.host == "track" && identity?.builtIn == null
-        val source = (if (dynamic) uncached else cached).createDataSource()
+        val dynamic = bypassMediaCache(dataSpec.uri)
+        val source = routes.createRoute(dynamic)
         delegate = source
         listeners.forEach(source::addTransferListener)
         return try { source.open(dataSpec) } catch (error: Throwable) { close(); throw error }

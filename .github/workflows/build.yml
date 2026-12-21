@@ -36,13 +36,24 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
+          sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "platform-tools"
 
       - name: Test USB packet scheduler
         run: |
           g++ -std=c++17 -pthread -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
             android/app/src/test/cpp/usb_audio_test.cpp -o "$RUNNER_TEMP/melox-usb-audio-test"
           "$RUNNER_TEMP/melox-usb-audio-test"
+
+      - name: Test music source migration
+        working-directory: android
+        run: |
+          bash ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace \
+            --tests '*PluginCatalogProviderTest' \
+            --tests '*PluginProtocolContractTest' \
+            --tests '*PluginWireFieldsTest' \
+            --tests '*PluginManagerTest' \
+            --tests '*UnifiedMusicServiceTest' \
+            --tests '*MusicProviderArchitectureTest'
 
       - name: Build debug APK
         run: |

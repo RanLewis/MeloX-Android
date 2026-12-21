@@ -39,8 +39,8 @@ import com.lladlam.melox.core.download.MeloXDownloadPlaylistRef
 import com.lladlam.melox.core.download.MeloXDownloadStore
 import com.lladlam.melox.core.download.MeloXProviderDownloadStore
 import com.lladlam.melox.core.music.provider.MeloXMusicProviders
-import com.lladlam.melox.core.music.provider.DownloadCapability
 import com.lladlam.melox.core.music.model.AudioQualityTier
+import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.model.SearchSong
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
@@ -64,7 +64,11 @@ fun MeloXBatchDownloadSheet(
     val providerStore = remember(context) { MeloXProviderDownloadStore.get(context) }
     val downloadableSongs = remember(songs) {
         val providers = MeloXMusicProviders.create(context)
-        songs.filter { song -> song.providerTrack?.let { track -> providers[track.id.sourceId]?.let { it is DownloadCapability && (it.sourceId.builtIn != null || it.supports(com.lladlam.melox.core.music.provider.MusicCapability.Download)) } == true } ?: true }
+        songs.filter { song ->
+            song.providerTrack?.let { track ->
+                MeloXProviderDownloadStore.canDownload(providers, track.id.sourceId)
+            } ?: true
+        }
     }
     var selectedIds by remember(downloadableSongs) { mutableStateOf(downloadableSongs.map(SearchSong::id).toSet()) }
     var quality by remember { mutableStateOf(MusicQualityPreferences.read(context)) }
@@ -140,8 +144,11 @@ fun MeloXBatchDownloadSheet(
                     onClick = {
                         selectedSongs.forEach { song ->
                             val track = song.providerTrack
-                            if (track == null) store.start(song, quality, sourcePlaylist)
-                            else providerStore.start(track, quality.toProviderTier())
+                            if (track == null || (quality == MusicQuality.Dolby && track.id.sourceId.builtIn == MusicSource.Netease)) {
+                                store.start(song, quality, sourcePlaylist)
+                            } else {
+                                providerStore.start(track, quality.toProviderTier())
+                            }
                         }
                         onDismiss()
                     },
@@ -159,6 +166,6 @@ private fun MusicQuality.toProviderTier(): AudioQualityTier = when (this) {
     MusicQuality.High -> AudioQualityTier.High
     MusicQuality.Lossless -> AudioQualityTier.Lossless
     MusicQuality.HiResolution -> AudioQualityTier.HiResolution
-    MusicQuality.HighDefinitionSurround, MusicQuality.ImmersiveSurround -> AudioQualityTier.Immersive
+    MusicQuality.HighDefinitionSurround, MusicQuality.ImmersiveSurround, MusicQuality.Dolby -> AudioQualityTier.Immersive
     MusicQuality.UltraClearMaster -> AudioQualityTier.Master
 }

@@ -1,5 +1,6 @@
 package com.lladlam.melox.core.provider.kugou
 
+import android.content.Context
 import com.lladlam.melox.core.lyrics.LyricsDocument
 import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MusicAccountSummary
@@ -15,6 +16,8 @@ import com.lladlam.melox.core.music.model.MusicRankingSummary
 import com.lladlam.melox.core.music.model.MusicSource
 import com.lladlam.melox.core.music.model.MusicTrack
 import com.lladlam.melox.core.music.model.PlaybackResolution
+import com.lladlam.melox.core.music.provider.AccountProfileCapability
+import com.lladlam.melox.core.music.provider.ProviderAccountProfile
 import com.lladlam.melox.core.music.provider.AlbumCapability
 import com.lladlam.melox.core.music.provider.ArtistCapability
 import com.lladlam.melox.core.music.provider.CatalogSearchCapability
@@ -32,8 +35,9 @@ import com.lladlam.melox.core.music.provider.UserLibraryCapability
 import okhttp3.OkHttpClient
 
 class KugouProvider(
-    sessionProvider: () -> KugouSession,
+    private val sessionProvider: () -> KugouSession,
     httpClient: OkHttpClient = com.lladlam.melox.core.network.MeloXHttpClient.shared,
+    private val context: Context? = null,
 ) : MusicProvider,
     SearchCapability,
     CatalogSearchCapability,
@@ -41,6 +45,7 @@ class KugouProvider(
     PlaybackCapability,
     HomeFeedCapability,
     UserLibraryCapability,
+    AccountProfileCapability,
     PlaylistCapability,
     PlaylistWriteCapability,
     RankingCapability,
@@ -92,7 +97,8 @@ class KugouProvider(
     )
 
     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
-        api.searchSongs(query, page, pageSize)
+        LegacyKugouSearch.search(context, LegacyKugouSearch.standard, sessionProvider, query, page, pageSize)
+            ?: api.searchSongs(query, page, pageSize)
 
     override suspend fun searchPlaylists(
         query: String,
@@ -126,6 +132,13 @@ class KugouProvider(
     ): MusicHomeFeed = discovery.homeFeed(playlistLimit, newSongLimit, rankingLimit)
 
     override suspend fun accountSummary(): MusicAccountSummary? = discovery.accountSummary()
+
+    /**
+     * 酷狗没有公开的「用户详情/头像」接口（要 /service/user/detail + 签名，逆向风险高），
+     * 这里用已有的 accountSummary 提供昵称（"酷狗用户 <id>" / VIP 档）与 ID，头像留空。
+     */
+    override suspend fun accountProfile(): ProviderAccountProfile? =
+        accountSummary()?.let { ProviderAccountProfile(it.id, it.displayName, it.avatarUrl) }
 
     override suspend fun userPlaylists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> =
         discovery.userPlaylists(page, pageSize)

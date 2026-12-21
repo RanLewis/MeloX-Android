@@ -1,5 +1,6 @@
 package com.lladlam.melox.core.provider.bilibili
 
+import android.content.Context
 import com.lladlam.melox.core.music.model.*
 import com.lladlam.melox.core.music.provider.*
 import com.lladlam.melox.core.network.readBoundedBytes
@@ -27,10 +28,32 @@ class BilibiliProvider(
      * 不会改写 WBI 请求的平台身份，也不会动 Cookie / Referer / User-Agent。
      */
     private val directedTrafficProvider: () -> Boolean = { false },
-) : MusicProvider, SearchCapability, PlaybackCapability, UserLibraryCapability, PlaylistCapability {
+    private val context: Context? = null,
+) : MusicProvider, SearchCapability, PlaybackCapability, UserLibraryCapability, AccountProfileCapability, PlaylistCapability {
     override val source = MusicSource.Bilibili
     override val displayName = source.displayName
     override val capabilities = setOf(MusicCapability.Search, MusicCapability.Playback, MusicCapability.Library, MusicCapability.Playlists)
+
+    override suspend fun accountProfile(): ProviderAccountProfile? {
+        val session = sessionProvider()
+        if (!session.isLoggedIn) return null
+        val data = runCatching {
+            cachedGet("account", "/x/web-interface/nav", emptyMap(), BilibiliApiCache.Account).data()
+        }.getOrNull() ?: return ProviderAccountProfile(
+            id = session.userId,
+            nickname = "Bilibili 用户 ${session.userId}",
+        )
+        val mid = data.optLong("mid").takeIf { it > 0 }?.toString() ?: session.userId
+        return ProviderAccountProfile(
+            id = mid,
+            nickname = data.optString("uname").ifBlank { "Bilibili 用户 $mid" },
+            avatarUrl = secure(data.optString("face").orEmpty()),
+            signature = data.optString("sign").takeIf(String::isNotBlank),
+            level = data.optJSONObject("level_info")?.optInt("current_level", -1)?.takeIf { it >= 0 },
+            follows = data.optInt("following", -1).takeIf { it >= 0 },
+            followers = data.optInt("follower", -1).takeIf { it >= 0 },
+        )
+    }
 
     override suspend fun accountSummary(): MusicAccountSummary? {
         val session = sessionProvider()
@@ -51,6 +74,12 @@ class BilibiliProvider(
     override suspend fun userPlaylists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> {
         val session = sessionProvider()
         if (!session.isLoggedIn) return MusicPage(emptyList(), page, pageSize, 0)
+        if (context != null) {
+            val revision = sessionRevisionProvider()
+            LegacyBilibiliSearch.folders(context, session.userId, page, pageSize) {
+                sessionRevisionProvider() == revision && sessionProvider() == session
+            }?.let { return it }
+        }
         val created = cachedGet(
             "folders", "/x/v3/fav/folder/created/list-all",
             mapOf("up_mid" to session.userId, "type" to "2"), BilibiliApiCache.Folders,
@@ -106,6 +135,15 @@ class BilibiliProvider(
 
     override suspend fun playlistDetail(playlist: MusicPlaylistSummary, page: Int, pageSize: Int): MusicPlaylistDetail {
         require(playlist.id.source == source)
+        if (context != null) {
+            val session = sessionProvider()
+            val revision = sessionRevisionProvider()
+            if (session.isLoggedIn) {
+                LegacyBilibiliSearch.folderDetail(context, session.userId, playlist, page, pageSize) {
+                    sessionRevisionProvider() == revision && sessionProvider() == session
+                }?.let { return it }
+            }
+        }
         if (playlist.id.value.startsWith("season:")) return seasonDetail(playlist, page, pageSize)
         val params = mapOf(
             "media_id" to playlist.id.value, "pn" to page.toString(), "ps" to pageSize.coerceIn(1, 20).toString(),
@@ -190,8 +228,15 @@ class BilibiliProvider(
 
     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> {
         if (query.isBlank()) return MusicPage(emptyList(), page, pageSize, 0)
+        val keyword = BilibiliApiCache.normalizeSearchQuery(query)
+        if (context != null) {
+            val revision = sessionRevisionProvider()
+            LegacyBilibiliSearch.search(context, keyword, page, pageSize) {
+                sessionRevisionProvider() == revision && sessionProvider().sessData.isBlank()
+            }?.let { return it }
+        }
         val params = mapOf(
-            "keyword" to BilibiliApiCache.normalizeSearchQuery(query), "search_type" to "video",
+            "keyword" to keyword, "search_type" to "video",
             "page" to page.toString(), "page_size" to pageSize.toString(),
         )
         val data = cachedWbiGet("search", "/x/web-interface/wbi/search/type", params, BilibiliApiCache.Search).data()
@@ -206,6 +251,63 @@ class BilibiliProvider(
 
     suspend fun searchReplacementCandidates(query: String, pageSize: Int = 20): List<MusicTrack> =
         searchSongs(query, page = 1, pageSize = pageSize.coerceIn(1, 50)).items
+
+    // A cover lookup is speculative: never resolve every search result's part list.
+    internal fun coverChoices(title: String, artist: String, durationMs: Long, broad: Boolean): List<MvChoice> {
+        if (title.isBlank() || artist.isBlank() || durationMs <= 0) return emptyList()
+        val keyword = "${mvArtist(artist)} ${mvTitle(title)}" + if (broad) "" else " MV"
+        val params = mapOf("keyword" to keyword, "search_type" to "video", "page" to "1", "page_size" to "20")
+        val search = cachedWbiGet("cover-mv", "/x/web-interface/wbi/search/type", params, BilibiliApiCache.Search)
+        android.util.Log.i("MeloXMv", "search broad=$broad code=${search.optInt("code")}")
+        val items = search.data().optJSONArray("result")?.objects().orEmpty()
+        var parsed = 0
+        var near = 0
+        val choices = items.mapNotNull { item ->
+            val length = mvDuration(item.optString("duration")) ?: return@mapNotNull null
+            parsed++
+            val diff = kotlin.math.abs(length - durationMs)
+            if (diff > 15_000L) return@mapNotNull null
+            near++
+            val bv = item.optString("bvid").takeIf { it.matches(Regex("BV[A-Za-z0-9]{10}")) } ?: return@mapNotNull null
+            val name = cleanTitle(item.optString("title")).replace("&amp;", "&").replace("&#39;", "'")
+            if (name.isBlank()) return@mapNotNull null
+            val author = cleanTitle(item.optString("author"))
+            val score = mvMatchScore(title, artist, durationMs, name, length, author)
+            MvChoice(bv, item.optLong("cid"), name, author, length, score)
+        }.distinctBy { it.bvid }.sortedWith(compareByDescending<MvChoice> { it.score }.thenBy { kotlin.math.abs(it.length - durationMs) })
+        android.util.Log.i("MeloXMv", "results=${items.size} duration=$parsed near15s=$near candidates=${choices.size} auto=${choices.count { it.score != null }}")
+        return choices
+    }
+
+    internal fun coverMv(durationMs: Long, identity: String?, choice: MvChoice?, manual: Boolean): BilibiliMv? {
+        val direct = identity?.let(::parseIdentity)
+        val (bvid, cid) = direct ?: run {
+            val best = choice ?: return null
+            best.bvid to (best.cid.takeIf { it > 0 } ?: view(best.bvid).optLong("cid"))
+        }
+        if (cid <= 0 || !bvid.matches(Regex("BV[A-Za-z0-9]{10}"))) return null
+        val data = wbiGet("/x/player/wbi/playurl", mapOf("bvid" to bvid, "cid" to cid.toString(),
+            "fnval" to "4048", "qn" to "64", "fnver" to "0")).also {
+            android.util.Log.i("MeloXMv", "playurl code=${it.optInt("code")}")
+        }.data()
+        val dash = data.optJSONObject("dash") ?: return null
+        val actual = data.optLong("timelength").takeIf { it > 0L } ?: dash.optLong("duration") * 1000L
+        val tolerance = if (manual) 15_000L else mvTolerance(durationMs)
+        if (direct == null && (actual <= 0 || kotlin.math.abs(actual - durationMs) > tolerance)) return null
+        fun JSONObject.link(): String? = mvCdnUrl(optString("baseUrl").ifBlank { optString("base_url") })
+            ?: (optJSONArray("backupUrl") ?: optJSONArray("backup_url"))?.let { urls ->
+                (0 until urls.length()).firstNotNullOfOrNull { mvCdnUrl(urls.optString(it)) }
+            }
+        fun JSONObject.stream(): MvStream? = link()?.let { url ->
+            MvStream(url, "${optInt("id")}:${optString("codecs")}:${optInt("bandwidth")}")
+        }
+        val video = dash.optJSONArray("video")?.objects()?.filter {
+            (it.optInt("codecid") == 7 || it.optString("codecs").startsWith("avc1")) && it.optInt("id") in 1..64
+        }?.sortedByDescending { it.optInt("id") }?.firstNotNullOfOrNull { it.stream() } ?: return null
+        val audio = dash.optJSONArray("audio")?.objects()?.filter { it.optInt("id") in SafeAndroidAudioIds }
+            ?.sortedByDescending { it.optInt("bandwidth") }?.firstNotNullOfOrNull { it.stream() }
+        return BilibiliMv(bvid, cid, video, audio)
+    }
 
     override suspend fun resolvePlayback(track: MusicTrack, quality: AudioQualityTier): PlaybackResolution {
         val metadata = track.providerMetadata as? ProviderTrackMetadata.Bilibili
@@ -308,7 +410,11 @@ class BilibiliProvider(
             MusicResourceId(source, "$bvid:$cid"), title, listOf(MusicArtistRef(name = artist)),
             artworkUrl = secure(pic.orEmpty().ifBlank { item.optString("pic").ifBlank { item.optString("cover") } }),
             durationMs = durationMs ?: parseDuration(item.optString("duration")), availability = TrackAvailability.Playable,
-            providerMetadata = ProviderTrackMetadata.Bilibili(bvid, cid, aid.takeIf { it > 0 }, page),
+            // 搜索结果的平台 tag（音乐现场 / LIVE …）是在视频列表/BVID 上唯一可靠的现场版判据。
+            // 跨平台匹配链据此排除标题与录音室版一字不差的现场录音（见 ThirdPartyArbiter.LIVE_TAG_MARKERS）。
+            providerMetadata = ProviderTrackMetadata.Bilibili(
+                bvid, cid, aid.takeIf { it > 0 }, page, item.optString("tag"),
+            ),
             bestQuality = AudioQualityTier.High,
             bestBitrate = 192_000,
         )

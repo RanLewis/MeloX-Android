@@ -14,7 +14,9 @@ class MeloXRemoteConfigVerifierTest {
         assertEquals(7, verified.config.configVersion)
         assertTrue(verified.config.appliesTo(11))
         assertTrue(verified.config.appliesTo(28))
-        assertEquals(MeloXRemoteConfigDefaults.FallbackOrder, verified.config.fallback.order)
+        val configuredSupportedOrder = listOf("qq_music", "bilibili")
+        val appendedDefaults = MeloXRemoteConfigDefaults.FallbackOrder.filterNot { it in configuredSupportedOrder }
+        assertEquals(configuredSupportedOrder + appendedDefaults, verified.config.fallback.order)
     }
 
     @Test(expected = IllegalArgumentException::class)

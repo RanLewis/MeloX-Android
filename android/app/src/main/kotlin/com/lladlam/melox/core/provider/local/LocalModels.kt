@@ -22,7 +22,11 @@ data class LocalTrackRecord(
     val recognizedAlbum: String? = null,
     val recognizedArtworkUrl: String? = null,
     val cachedLyrics: LyricsDocument? = null,
-)
+) {
+    internal fun matchesFileSnapshot(other: LocalTrackRecord): Boolean =
+        fileKey == other.fileKey && contentUri == other.contentUri && durationMs == other.durationMs &&
+            sizeBytes == other.sizeBytes && lastModifiedMs == other.lastModifiedMs
+}
 
 data class LocalScanRoot(
     val uri: String,
@@ -33,4 +37,7 @@ data class LocalPlaylist(
     val id: String,
     val name: String,
     val trackKeys: List<String> = emptyList(),
-)
+) {
+    internal fun withTrack(fileKey: String): LocalPlaylist =
+        if (fileKey in trackKeys) this else copy(trackKeys = trackKeys + fileKey)
+}

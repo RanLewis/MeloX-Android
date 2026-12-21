@@ -1,14 +1,17 @@
 package com.lladlam.melox.core.music.provider
 
 import android.content.Context
+import com.lladlam.melox.core.music.model.MusicSource
+import com.lladlam.melox.core.music.model.SourceId
+import com.lladlam.melox.core.provider.spotify.SpotifySessionStore
+import com.lladlam.melox.core.provider.youtubemusic.YouTubeSessionStore
 import com.lladlam.melox.core.account.NeteaseSessionStore
 import com.lladlam.melox.core.provider.applemusic.AppleMusicApiClient
 import com.lladlam.melox.core.provider.applemusic.AppleMusicSessionStore
 import com.lladlam.melox.core.provider.kugou.KugouLiteProvider
 import com.lladlam.melox.core.provider.kugou.KugouProvider
 import com.lladlam.melox.core.provider.kugou.KugouSessionStore
-import com.lladlam.melox.core.provider.kuwo.KuwoProvider
-import com.lladlam.melox.core.provider.kuwo.KuwoSessionStore
+import com.lladlam.melox.core.provider.kuwo.KuwoProviderRegistration
 import com.lladlam.melox.core.provider.melody.LewisMelodyProvider
 import com.lladlam.melox.core.provider.netease.NeteaseProvider
 import com.lladlam.melox.core.provider.qqmusic.QQMusicProvider
@@ -50,44 +53,44 @@ object MeloXMusicProviders {
     fun createPlayback(
         context: Context,
         httpClient: OkHttpClient = MeloXHttpClient.shared,
-    ): MusicProviderRegistry {
-        val appContext = context.applicationContext
-        val nativeProviders = listOf<MusicProvider>(
-                NeteaseProvider({ PlaybackAccountStore.neteaseCookie(appContext) }, httpClient),
-                QQMusicProvider({ PlaybackAccountStore.qqSession(appContext) }, httpClient),
-                KugouProvider({ PlaybackAccountStore.kugouSession(appContext) }, httpClient),
-                liteProvider(appContext, httpClient),
-                QishuiProvider({ QishuiSessionStore.read(appContext) }, httpClient),
-                KuwoProvider({ PlaybackAccountStore.kuwoSession(appContext) }, httpClient),
-                AppleMusicApiClient({ AppleMusicSessionStore.read(appContext) }, httpClient),
-                BilibiliProvider(
-                    { BilibiliSessionStore.read(appContext) }, httpClient,
-                    { bvid, cid -> BilibiliPlaybackAssociationStore.read(appContext, bvid, cid) },
-                    BilibiliApiCache.shared(appContext),
-                    { BilibiliSessionStore.revision(appContext) },
-                    { BilibiliDirectedTrafficPolicy.isActive(appContext) },
-                ),
-                JellyfinProvider({ JellyfinSessionStore.read(appContext) }, httpClient),
-                // 自建 melody 后端：原生音源，不经过插件沙箱。
-                LewisMelodyProvider(appContext, httpClient),
-                LocalProvider(appContext),
-                YouTubeMusicProvider(appContext, httpClient),
-        )
-        return MusicProviderRegistry(
-                nativeProviders + SpotifyProvider(
-                appContext,
-                SpotifyClientConfig.effective(appContext),
-                httpClient,
-                playbackProviders = { nativeProviders },
-            ),
-            dynamic = dynamicProviders,
-            awaitDynamicReady = { com.lladlam.melox.core.plugin.MeloXPlugins.awaitRestored() },
+    ): MusicProviderRegistry = buildRegistry(context.applicationContext, httpClient, forPlayback = true)
+
+    private fun playbackCacheScopes(context: Context): Map<SourceId, () -> String> {
+        return mapOf(
+            SourceId.fromBuiltIn(MusicSource.Netease) to { PlaybackAccountStore.neteaseCookie(context) },
+            SourceId.fromBuiltIn(MusicSource.QQMusic) to { PlaybackAccountStore.qqSession(context).cookie },
+            SourceId.fromBuiltIn(MusicSource.Kugou) to { PlaybackAccountStore.kugouSession(context).let { session ->
+                listOf(session.userId, session.token, session.vipToken, session.dfid).joinToString("|")
+            } },
+            SourceId.fromBuiltIn(MusicSource.KugouLite) to { KugouSessionStore.readLite(context).let { session ->
+                listOf(session.userId, session.token, session.vipToken, session.dfid, session.auth).joinToString("|")
+            } },
+            SourceId.fromBuiltIn(MusicSource.AppleMusic) to { AppleMusicSessionStore.read(context).let { session ->
+                listOf(session.developerToken, session.musicUserToken, session.storefront).joinToString("|")
+            } },
+            SourceId.fromBuiltIn(MusicSource.Bilibili) to { listOf(
+                BilibiliSessionStore.read(context).cookie,
+                BilibiliPlaybackAssociationStore.revision(context),
+                "directedTraffic=${BilibiliDirectedTrafficPolicy.isActive(context)}",
+            ).joinToString("|") },
+            SourceId.fromBuiltIn(MusicSource.Spotify) to { SpotifySessionStore.read(context).let { session ->
+                listOf(session.accountId, session.expiresAtEpochMs).joinToString("|")
+            } },
+            SourceId.fromBuiltIn(MusicSource.YouTubeMusic) to { YouTubeSessionStore.authFingerprint(context) },
+            SourceId.fromBuiltIn(MusicSource.Kuwo) to { "" },
+            SourceId.fromBuiltIn(MusicSource.Jellyfin) to { JellyfinSessionStore.read(context).let { session ->
+                listOf(session.serverUrl, session.accessToken, session.userId).joinToString("|")
+            } },
+            SourceId.fromBuiltIn(MusicSource.Lewis) to { com.lladlam.melox.core.provider.melody.LewisMelodySessionStore.read(context).let { listOf(it.baseUrl, it.token).joinToString("|") } },
+            SourceId.fromBuiltIn(MusicSource.Local) to { "local" },
+            SourceId.fromBuiltIn(MusicSource.Qishui) to { QishuiSessionStore.read(context).sessionId },
         )
     }
 
     private fun liteProvider(context: Context, httpClient: OkHttpClient): KugouLiteProvider =
         KugouLiteProvider(
             sessionProvider = { KugouSessionStore.readLite(context) },
+            context = context,
             httpClient = httpClient,
             persistAuth = { auth -> KugouSessionStore.updateLiteEntitlements(context, auth = auth) },
             persistDfid = { dfid -> KugouSessionStore.updateLiteDfid(context, dfid) },
@@ -104,36 +107,47 @@ object MeloXMusicProviders {
             },
         )
 
-    private fun buildRegistry(context: Context, httpClient: OkHttpClient): MusicProviderRegistry {
-        val nativeProviders = listOf<MusicProvider>(
-                NeteaseProvider(
-                    cookieProvider = { NeteaseSessionStore.readCookie(context) },
-                    httpClient = httpClient,
-                ),
-                QQMusicProvider(
-                    sessionProvider = { QQMusicSessionStore.read(context) },
-                    httpClient = httpClient,
-                ),
-                liteProvider(context, httpClient),
-                QishuiProvider({ QishuiSessionStore.read(context) }, httpClient),
-                KuwoProvider({ KuwoSessionStore.read(context) }, httpClient),
-                AppleMusicApiClient(
-                    sessionProvider = { AppleMusicSessionStore.read(context) },
-                    httpClient = httpClient,
-                ),
-                BilibiliProvider(
-                    sessionProvider = { BilibiliSessionStore.read(context) },
-                    httpClient = httpClient,
-                    associationProvider = { bvid, cid -> BilibiliPlaybackAssociationStore.read(context, bvid, cid) },
-                    apiCache = BilibiliApiCache.shared(context),
-                    sessionRevisionProvider = { BilibiliSessionStore.revision(context) },
-                    directedTrafficProvider = { BilibiliDirectedTrafficPolicy.isActive(context) },
-                ),
-                JellyfinProvider({ JellyfinSessionStore.read(context) }, httpClient),
-                LewisMelodyProvider(context, httpClient),
-                LocalProvider(context),
-                YouTubeMusicProvider(context, httpClient),
-        )
+    private fun buildRegistry(
+        context: Context,
+        httpClient: OkHttpClient,
+        forPlayback: Boolean = false,
+    ): MusicProviderRegistry {
+        val nativeProviders = buildList<MusicProvider> {
+            add(NeteaseProvider(
+                cookieProvider = {
+                    if (forPlayback) PlaybackAccountStore.neteaseCookie(context) else NeteaseSessionStore.readCookie(context)
+                },
+                httpClient = httpClient,
+                context = context,
+            ))
+            add(QQMusicProvider(
+                sessionProvider = {
+                    if (forPlayback) PlaybackAccountStore.qqSession(context) else QQMusicSessionStore.read(context)
+                },
+                httpClient = httpClient,
+                saveRefreshedSession = { old, next -> QQMusicSessionStore.replaceIfCurrent(context, old, next) },
+                context = context,
+            ))
+            if (forPlayback) add(KugouProvider({ PlaybackAccountStore.kugouSession(context) }, httpClient, context))
+            add(liteProvider(context, httpClient))
+            add(QishuiProvider({ QishuiSessionStore.read(context) }, httpClient, context))
+            add(KuwoProviderRegistration.create(context, httpClient, forPlayback))
+            add(AppleMusicApiClient({ AppleMusicSessionStore.read(context) }, httpClient))
+            add(BilibiliProvider(
+                sessionProvider = { BilibiliSessionStore.read(context) },
+                httpClient = httpClient,
+                associationProvider = { bvid, cid -> BilibiliPlaybackAssociationStore.read(context, bvid, cid) },
+                apiCache = BilibiliApiCache.shared(context),
+                sessionRevisionProvider = { BilibiliSessionStore.revision(context) },
+                directedTrafficProvider = { BilibiliDirectedTrafficPolicy.isActive(context) },
+                context = context,
+            ))
+            add(JellyfinProvider({ JellyfinSessionStore.read(context) }, httpClient, context))
+            // 自建 melody 后端：原生音源，不经过插件沙箱。
+            add(LewisMelodyProvider(context, httpClient))
+            add(LocalProvider(context))
+            add(YouTubeMusicProvider(context, httpClient))
+        }
         return MusicProviderRegistry(
             nativeProviders + SpotifyProvider(
                 context,
@@ -143,6 +157,7 @@ object MeloXMusicProviders {
             ),
             dynamic = dynamicProviders,
             awaitDynamicReady = { com.lladlam.melox.core.plugin.MeloXPlugins.awaitRestored() },
+            playbackCacheScopes = if (forPlayback) playbackCacheScopes(context) else emptyMap(),
         )
     }
 }

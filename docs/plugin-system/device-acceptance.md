@@ -80,7 +80,7 @@ adb shell am start -a android.intent.action.VIEW -d 'com.lladlam.melox.plugin:/o
 - 使用可控 DNS 测试私网/loopback/link-local/CGNAT/保留地址、IPv6 ULA/组播/映射 IPv4、
   全局/私网混合解析、DNS rebinding；抓包确认实际 socket 地址和校验结果一致。
 - API 重定向 0–4 跳，凭据目标不在子白名单时不得注入；跨域自定义头清除，Set-Cookie 不暴露。
-- 32 KiB 请求、64 KiB 解压后响应、请求数/宿主 API 次数、5 秒 API timeout、媒体 512 MiB
+- 32 KiB 请求、默认 64 KiB、显式上限 96 KiB 的解压后响应、请求数/宿主 API 次数、5 秒 API timeout、媒体 512 MiB
   边界及并发/取消；不能借下载或封面绕过同一策略。内网服务不默认授权。
 - OAuth 外部浏览器与宿主代理分别记录；浏览器导航不是宿主网络沙箱安全证明。
 

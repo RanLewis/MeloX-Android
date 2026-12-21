@@ -3,9 +3,7 @@ package com.lladlam.melox.ui.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,6 +13,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,7 +33,7 @@ import com.lladlam.melox.core.plugin.PluginStorage
 import com.lladlam.melox.core.plugin.PluginMusicProvider
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
-import com.lladlam.melox.ui.glass.MeloXGlassDialog
+import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassTextField
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
 import com.lladlam.melox.ui.glass.MeloXIosGroupedList
@@ -51,7 +50,7 @@ internal fun PluginAccounts(manifest: PluginManifest, manager: PluginManager) {
 
 @Composable
 private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManager) {
-    if (manifest.authentication?.type !in setOf("apiToken", "oauth2Pkce")) return
+    if (manifest.authentication?.type !in setOf("apiToken", "oauth2Pkce", "session")) return
     val authentication = requireNotNull(manifest.authentication)
     val context = LocalContext.current
     val vault = remember(manifest.sourceId) { PluginAccountVault(context, manifest.sourceId) }
@@ -63,6 +62,7 @@ private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManage
     var selected by remember { mutableStateOf<String?>(null) }
     var label by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
+    val sessionFields = remember(manifest.sourceId, authentication) { mutableStateMapOf<String, String>() }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
@@ -130,11 +130,12 @@ private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManage
     }
 
     deleting?.let { account ->
-        MeloXGlassDialog(
+        MeloXAlertDialog(
             visible = true,
+            dismissEnabled = !busy,
             onDismiss = { if (!busy) deleting = null },
-        ) {
-            Text("删除插件账号", style = MaterialTheme.typography.titleLarge)
+            title = "删除插件账号",
+        ) { close ->
             Text(
                 "删除 ${account.displayName} 的本地凭据。收藏、历史和下载保留。",
                 Modifier.padding(top = 12.dp),
@@ -154,18 +155,20 @@ private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManage
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MeloXGlassButton(
-                    onClick = { deleting = null },
+                    onClick = { close { deleting = null } },
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                     style = MeloXGlassButtonStyle.Plain,
                 ) { Text("取消") }
                 MeloXGlassButton(
                     onClick = {
-                        val removeStorage = clearStorage
-                        deleting = null
-                        action {
-                            vault.remove(account.id)
-                            if (removeStorage) PluginStorage.clearAccount(context, manifest.sourceId, account.id)
+                        close {
+                            val removeStorage = clearStorage
+                            deleting = null
+                            action {
+                                vault.remove(account.id)
+                                if (removeStorage) PluginStorage.clearAccount(context, manifest.sourceId, account.id)
+                            }
                         }
                     },
                     enabled = !busy,
@@ -204,66 +207,126 @@ private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManage
                 label,
                 { label = it },
                 Modifier.fillMaxWidth(),
-                placeholder = { Text("账号名称") },
+                placeholder = "账号名称",
                 enabled = !busy,
             )
-            if (authentication.type == "apiToken") {
-                MeloXGlassTextField(
-                    token,
-                    { token = it },
-                    Modifier.fillMaxWidth(),
-                    placeholder = { Text("API Token") },
-                    enabled = !busy,
-                    visualTransformation = PasswordVisualTransformation(),
-                )
-                MeloXGlassButton(
-                    onClick = {
-                        val name = label
-                        val credential = token
-                        token = ""
-                        action {
-                            vault.importTokenAndActivate(name, credential, requireNotNull(manifest.authentication))
-                        }
-                    },
-                    enabled = !busy && label.isNotBlank() && token.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                    style = MeloXGlassButtonStyle.BorderedProminent,
-                ) { Text("导入并使用凭据") }
-            } else {
-                MeloXGlassButton(
-                    onClick = { authorize(replace = false) },
-                    enabled = !busy && label.isNotBlank() && registry[manifest.sourceId] != null,
-                    modifier = Modifier.fillMaxWidth(),
-                    style = MeloXGlassButtonStyle.BorderedProminent,
-                ) { Text("浏览器授权登录（新账号）") }
-                MeloXGlassButton(
-                    onClick = { authorize(replace = true) },
-                    enabled = !busy && selected != null && registry[manifest.sourceId] != null,
-                    modifier = Modifier.fillMaxWidth(),
-                    style = MeloXGlassButtonStyle.Plain,
-                ) { Text("重新授权当前账号（保留账号数据）") }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            when (authentication.type) {
+                "apiToken" -> {
+                    MeloXGlassTextField(
+                        token,
+                        { token = it },
+                        Modifier.fillMaxWidth(),
+                        placeholder = if (authentication.header.equals("Cookie", true)) authentication.prefix.removeSuffix("=") else "API Token",
+                        enabled = !busy,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
                     MeloXGlassButton(
                         onClick = {
+                            val name = label
+                            val credential = token
+                            token = ""
                             action {
-                                val lease = vault.lease() ?: error("LOGIN_REQUIRED")
-                                PluginHttpBroker(manifest, lease) { vault.sessionStamp() == lease.selectionStamp }.use { broker ->
-                                    vault.replaceTokens(lease, PluginOAuth.refresh(manifest, lease, broker))
-                                }
+                                vault.importTokenAndActivate(name, credential, requireNotNull(manifest.authentication))
                             }
                         },
-                        enabled = !busy && selected != null,
-                        modifier = Modifier.weight(1f),
-                        style = MeloXGlassButtonStyle.Plain,
-                    ) { Text("刷新当前会话") }
-                    MeloXGlassButton(
-                        onClick = { PluginOAuth.cancel(manifest.sourceId) },
-                        modifier = Modifier.weight(1f),
-                        style = MeloXGlassButtonStyle.Plain,
-                    ) { Text("取消登录") }
+                        enabled = !busy && label.isNotBlank() && token.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MeloXGlassButtonStyle.BorderedProminent,
+                    ) { Text("导入并使用凭据") }
                 }
-                oauthStatus[manifest.sourceId]?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall)
+                "session" -> {
+                    if (authentication.cookieImport) {
+                        MeloXGlassTextField(
+                            token,
+                            { token = it },
+                            Modifier.fillMaxWidth(),
+                            placeholder = "粘贴完整 Cookie（自动提取 ${authentication.fields.joinToString()}）",
+                            enabled = !busy,
+                            visualTransformation = PasswordVisualTransformation(),
+                        )
+                        MeloXGlassButton(
+                            onClick = {
+                                val name = label
+                                val raw = token
+                                token = ""
+                                action {
+                                    val allowed = authentication.fields.toSet()
+                                    val parsed = PluginAccountVault.parseCookieImport(raw, allowed)
+                                    val fallback = if (parsed.isEmpty() && authentication.fields.size == 1 && !raw.contains('=')) {
+                                        mapOf(authentication.fields.first() to raw.trim())
+                                    } else parsed
+                                    vault.importSessionAndActivate(name, fallback, authentication)
+                                }
+                            },
+                            enabled = !busy && label.isNotBlank() && token.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MeloXGlassButtonStyle.BorderedProminent,
+                        ) { Text("导入 Cookie 并启用") }
+                    } else {
+                        authentication.fields.forEach { field ->
+                            MeloXGlassTextField(
+                                sessionFields[field].orEmpty(),
+                                { sessionFields[field] = it },
+                                Modifier.fillMaxWidth(),
+                                placeholder = field,
+                                enabled = !busy,
+                                visualTransformation = PasswordVisualTransformation(),
+                            )
+                        }
+                        MeloXGlassButton(
+                            onClick = {
+                                val name = label
+                                val collected = sessionFields.toMap()
+                                sessionFields.clear()
+                                action {
+                                    vault.importSessionAndActivate(name, collected, authentication)
+                                }
+                            },
+                            enabled = !busy && label.isNotBlank() && sessionFields.values.any { it.isNotBlank() },
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MeloXGlassButtonStyle.BorderedProminent,
+                        ) { Text("保存会话并启用") }
+                    }
+                    if (manifest.contributions.isNotEmpty()) {
+                        Text("也可通过上方的插件扩展入口扫码或验证码登录。", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                else -> {
+                    MeloXGlassButton(
+                        onClick = { authorize(replace = false) },
+                        enabled = !busy && label.isNotBlank() && registry[manifest.sourceId] != null,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MeloXGlassButtonStyle.BorderedProminent,
+                    ) { Text("浏览器授权登录（新账号）") }
+                    MeloXGlassButton(
+                        onClick = { authorize(replace = true) },
+                        enabled = !busy && selected != null && registry[manifest.sourceId] != null,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MeloXGlassButtonStyle.Plain,
+                    ) { Text("重新授权当前账号（保留账号数据）") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MeloXGlassButton(
+                            onClick = {
+                                action {
+                                    val lease = vault.lease() ?: error("LOGIN_REQUIRED")
+                                    PluginHttpBroker(manifest, lease) { vault.sessionStamp() == lease.selectionStamp }.use { broker ->
+                                        vault.replaceTokens(lease, PluginOAuth.refresh(manifest, lease, broker))
+                                    }
+                                }
+                            },
+                            enabled = !busy && selected != null,
+                            modifier = Modifier.weight(1f),
+                            style = MeloXGlassButtonStyle.Plain,
+                        ) { Text("刷新当前会话") }
+                        MeloXGlassButton(
+                            onClick = { PluginOAuth.cancel(manifest.sourceId) },
+                            modifier = Modifier.weight(1f),
+                            style = MeloXGlassButtonStyle.Plain,
+                        ) { Text("取消登录") }
+                    }
+                    oauthStatus[manifest.sourceId]?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
@@ -286,7 +349,7 @@ private fun PluginAccountContent(manifest: PluginManifest, manager: PluginManage
         if (accounts.isEmpty()) {
             MeloXIosListRow(
                 title = "暂无已保存账号",
-                subtitle = "导入凭据或完成浏览器授权后会显示在这里",
+                subtitle = "导入凭据、扫码或完成授权后会显示在这里",
                 showTopSeparator = true,
             )
         }

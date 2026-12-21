@@ -1,0 +1,156 @@
+package com.lladlam.melox.core.provider.jellyfin
+
+import android.content.Context
+import com.lladlam.melox.core.music.model.MusicTrack
+import com.lladlam.melox.core.music.model.MusicResourceId
+import com.lladlam.melox.core.music.model.MusicSource
+import com.lladlam.melox.core.music.provider.MeloXMusicProviders
+import com.lladlam.melox.core.music.provider.MusicCapability
+import com.lladlam.melox.core.plugin.PluginLan
+import com.lladlam.melox.core.plugin.PluginMusicProvider
+import com.lladlam.melox.playback.LegacyPluginPlayback
+import kotlinx.coroutines.CancellationException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal object LegacyJellyfinSearch {
+    private const val JELLYFIN_012_SHA = "f8425a680f1070c7817eb471eb823cfc2b8cd9997c841b73fed02c14ddcf5b96"
+    private const val JELLYFIN_013_SHA = "d4ad98bcd0f98bcee9605facf899b2c8b28a9be19838aa8cb2978bb9e59bb71f"
+    private val trustedDigests = setOf(JELLYFIN_012_SHA, JELLYFIN_013_SHA)
+    val binding = LegacyPluginPlayback.Binding(
+        MusicSource.Jellyfin, "org.melox.jellyfin", Regex("[A-Za-z0-9_-]{1,128}"),
+        trustedDigests,
+        preferenceSuffix = "legacy_catalog_search",
+    )
+
+    val favorites = LegacyPluginPlayback.Binding(
+        binding.legacy, "org.melox.jellyfin", Regex("[A-Za-z0-9_-]{1,128}"),
+        trustedDigests = trustedDigests, preferenceSuffix = "legacy_favorite_write",
+    )
+
+    val playlistWrites = LegacyPluginPlayback.Binding(
+        binding.legacy, "org.melox.jellyfin", Regex("[A-Za-z0-9_-]{1,128}"),
+        trustedDigests, preferenceSuffix = "legacy_playlist_write",
+    )
+
+    val playback = LegacyPluginPlayback.Binding(
+        binding.legacy, "org.melox.jellyfin", Regex("[A-Za-z0-9_-]{1,128}"),
+        trustedDigests,
+    )
+
+    internal fun hasExplicitFavoriteState(digest: String) = digest == JELLYFIN_013_SHA
+
+    internal fun sameLibrary(legacy: JellyfinSession, pluginUser: String, pluginBase: String?): Boolean {
+        if (!legacy.isLoggedIn || legacy.userId != pluginUser) return false
+        val old = legacy.baseUrl.toHttpUrlOrNull() ?: return false
+        val current = pluginBase?.toHttpUrlOrNull() ?: return false
+        return old == current && old.username.isEmpty() && old.password.isEmpty() &&
+            old.query == null && old.fragment == null
+    }
+
+    fun legacyId(id: MusicResourceId): MusicResourceId {
+        require(id.sourceId == binding.source && binding.accepts(id.value))
+        return MusicResourceId(binding.legacy, id.value)
+    }
+
+    fun pluginId(id: MusicResourceId): MusicResourceId {
+        require(id.sourceId.builtIn == binding.legacy && binding.accepts(id.value))
+        return MusicResourceId(binding.source, id.value)
+    }
+
+    fun legacyTrack(track: MusicTrack): MusicTrack = track.copy(
+        id = legacyId(track.id),
+        artists = track.artists.map { it.copy(id = it.id?.let(::legacyId)) },
+        album = track.album?.let { it.copy(id = it.id?.let(::legacyId)) },
+    )
+
+    /** Keep the legacy offset when the requested page needs two V1 calls. */
+    internal fun detailWindow(page: Int, size: Int): Pair<List<Int>, Int> {
+        require(page > 0 && size in 1..200)
+        val chunks = if (size <= 100) 1 else if (size % 2 == 0) 2 else 3
+        val chunk = size / chunks
+        require(chunk * chunks == size && page.toLong() * chunks <= Int.MAX_VALUE)
+        val last = page * chunks
+        return ((last - chunks + 1)..last).toList() to chunk
+    }
+
+    suspend fun write(
+        context: Context?,
+        route: LegacyPluginPlayback.Binding,
+        legacy: JellyfinSession,
+        session: () -> JellyfinSession,
+        capability: MusicCapability,
+        send: suspend (PluginMusicProvider, () -> Boolean) -> Unit,
+    ): Boolean {
+        if (context == null) return false
+        route.initialize(context)
+        if (!route.enabled.value) return false
+        val registry = MeloXMusicProviders.create(context)
+        val plugin = registry[route.source] as? PluginMusicProvider ?: return false
+        if (!route.approved(plugin.archiveDigest) || !plugin.supports(capability)) return false
+        val lan = PluginLan(context, plugin.manifest)
+        val stamp = preflight { lan.stamp() } ?: return false
+        if (stamp.first == null || stamp.second == null) return false
+        fun isCurrent() = registry[route.source] === plugin && route.approved(plugin.archiveDigest) &&
+            lan.stamp() == stamp && session() == legacy
+        return dispatchWrite(
+            prepare = {
+                val account = plugin.accountSummary()
+                account != null && sameLibrary(legacy, account.id, account.subtitle) && isCurrent()
+            },
+            send = { send(plugin, ::isCurrent) },
+        )
+    }
+
+    private suspend fun <T> preflight(action: suspend () -> T): T? = try {
+        action()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    // After dispatch, a timeout or a session change may leave the server write committed.
+    internal suspend fun dispatchWrite(prepare: suspend () -> Boolean, send: suspend () -> Unit): Boolean {
+        if (preflight(prepare) != true) return false
+        send()
+        return true
+    }
+
+    suspend fun <T> read(
+        context: Context?,
+        session: () -> JellyfinSession,
+        capability: MusicCapability,
+        fetch: suspend (PluginMusicProvider) -> T,
+    ): T? = readScoped(context, binding, session, capability) { plugin, _ -> fetch(plugin) }
+
+    suspend fun <T> readScoped(
+        context: Context?,
+        route: LegacyPluginPlayback.Binding,
+        session: () -> JellyfinSession,
+        capability: MusicCapability,
+        sessionCurrent: ((JellyfinSession) -> Boolean)? = null,
+        fetch: suspend (PluginMusicProvider, () -> Boolean) -> T,
+    ): T? {
+        if (context == null) return null
+        route.initialize(context)
+        if (!route.enabled.value) return null
+        val legacy = session().takeIf { it.isLoggedIn } ?: return null
+        val registry = MeloXMusicProviders.create(context)
+        val plugin = registry[route.source] as? PluginMusicProvider ?: return null
+        if (!route.approved(plugin.archiveDigest) || !plugin.supports(capability)) return null
+        val lan = PluginLan(context, plugin.manifest)
+        return try {
+            val stamp = lan.stamp()
+            if (stamp.second == null) return null
+            val account = plugin.accountSummary() ?: return null
+            fun isCurrent() = registry[route.source] === plugin && route.approved(plugin.archiveDigest) &&
+                lan.stamp() == stamp && (sessionCurrent?.invoke(legacy) ?: (session() == legacy))
+            if (!sameLibrary(legacy, account.id, account.subtitle) || !isCurrent()) return null
+            fetch(plugin, ::isCurrent).takeIf { isCurrent() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

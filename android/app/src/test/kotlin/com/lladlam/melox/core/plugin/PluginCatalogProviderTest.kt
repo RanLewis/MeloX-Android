@@ -61,6 +61,148 @@ class PluginCatalogProviderTest {
         assertEquals(0, calls)
     }
 
+    @Test fun playlistWriteUsesOnlySourceLocalWritablePlaylists() = runBlocking {
+        val calls = mutableListOf<String>()
+        val manifest = PluginManifest(source, "Catalog", "1.0.0", 1, "index.js",
+            setOf(PluginCapability.PlaylistWrite), emptySet())
+        val plugin = PluginMusicProvider(manifest, PluginInvoker { method, args ->
+            calls.add(method)
+            when (method) {
+                "writablePlaylists" -> page("""{"id":"folder/playlist:1","title":"Playlist"}""")
+                "addTrackToPlaylist" -> {
+                    assertEquals("track/1", args.getJSONObject(0).getString("id"))
+                    assertEquals("folder/playlist:1", args.getString(1))
+                    "null"
+                }
+                else -> error(method)
+            }
+        })
+        val playlist = plugin.writablePlaylists(1, 30).items.single()
+        val song = MusicTrack(MusicResourceId(source, "track/1"), "Test", listOf(MusicArtistRef(name = "Author")))
+        assertEquals(source, playlist.id.sourceId)
+        assertEquals(true, playlist.isEditable)
+        plugin.addTrackToPlaylist(song, playlist)
+
+        val foreignId = MusicResourceId(MusicSource.Netease, playlist.id.value)
+        assertTrue(runCatching { plugin.addTrackToPlaylist(song, playlist.copy(id = foreignId)) }.isFailure)
+        assertTrue(runCatching { plugin.addTrackToPlaylist(song, playlist.copy(isEditable = false)) }.isFailure)
+        assertTrue(runCatching { plugin.addTrackToPlaylist(song.copy(id = foreignId), playlist) }.isFailure)
+        val readOnly = provider(setOf(PluginCapability.Playlists)) { throw AssertionError("unexpected script call") }
+        assertTrue(runCatching { readOnly.addTrackToPlaylist(song, playlist) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(listOf("writablePlaylists", "addTrackToPlaylist"), calls)
+    }
+
+    @Test fun playlistCreationKeepsSourceIdentityAndRequiresDeclaration() = runBlocking {
+        val name = "My Playlist"
+        val manifest = PluginManifest(source, "Catalog", "1.0.0", 1, "index.js",
+            setOf(PluginCapability.PlaylistCreate), emptySet())
+        val plugin = PluginMusicProvider(manifest, PluginInvoker { method, args ->
+            assertEquals("createPlaylist", method)
+            assertEquals(name, args.getString(0))
+            """{"id":"new/playlist","title":"My Playlist"}"""
+        })
+        val result = plugin.createPlaylist(name)
+        assertEquals(MusicResourceId(source, "new/playlist"), result.id)
+        assertEquals(true, result.isEditable)
+        assertTrue(runCatching { plugin.createPlaylist(" ") }.exceptionOrNull() is IllegalArgumentException)
+        val readOnly = provider(emptySet()) { throw AssertionError("unexpected script call") }
+        assertTrue(runCatching { readOnly.createPlaylist(name) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test fun playlistRenameRequiresAnEditablePlaylistFromTheSameSource() = runBlocking {
+        val editable = """{"id":"playlist/1","title":"Before","isEditable":true}"""
+        var writes = 0
+        val plugin = provider(setOf(PluginCapability.Playlists, PluginCapability.PlaylistRename)) { method ->
+            when (method) {
+                "playlists" -> page(editable)
+                "renamePlaylist" -> { writes++; "null" }
+                else -> error(method)
+            }
+        }
+        val playlist = plugin.playlists(1, 30).items.single()
+        assertEquals(true, playlist.isEditable)
+        plugin.renamePlaylist(playlist, "After")
+        assertTrue(runCatching { plugin.renamePlaylist(playlist.copy(isEditable = false), "After") }.isFailure)
+        assertTrue(runCatching { plugin.renamePlaylist(playlist.copy(id = MusicResourceId(MusicSource.Netease, "1")), "After") }.isFailure)
+        assertTrue(runCatching { plugin.renamePlaylist(playlist, " ") }.isFailure)
+        assertEquals(1, writes)
+        val reader = provider(setOf(PluginCapability.Playlists)) { page(editable) }
+        assertEquals(false, reader.playlists(1, 30).items.single().isEditable)
+    }
+
+    @Test fun playlistDeleteChecksDeclarationAndIdentity() = runBlocking {
+        val item = """{"id":"owned/1","title":"Playlist","isEditable":true}"""
+        val manifest = PluginManifest(source, "Catalog", "1.0.0", 1, "index.js",
+            setOf(PluginCapability.Playlists, PluginCapability.PlaylistDelete), emptySet())
+        var deletes = 0
+        val plugin = PluginMusicProvider(manifest, PluginInvoker { method, args ->
+            when (method) {
+                "playlists" -> page(item)
+                "deletePlaylist" -> {
+                    assertEquals("owned/1", args.getString(0))
+                    deletes++
+                    "null"
+                }
+                else -> error(method)
+            }
+        })
+        val playlist = plugin.playlists(1, 30).items.single()
+        plugin.deletePlaylist(playlist)
+        assertTrue(runCatching { plugin.deletePlaylist(playlist.copy(isEditable = false)) }.isFailure)
+        assertTrue(runCatching { plugin.deletePlaylist(playlist.copy(id = MusicResourceId(MusicSource.Netease, "owned/1"))) }.isFailure)
+        assertEquals(1, deletes)
+    }
+
+    @Test fun playlistDetailDistinguishesRepeatedTracks() = runBlocking {
+        val summary = MusicPlaylistSummary(MusicResourceId(source, "p"), "Playlist")
+        var members = """["member/1","member/2"]"""
+        val plugin = provider { method ->
+            assertEquals("playlistDetail", method)
+            """{"summary":{"id":"p","title":"Playlist"},"tracks":${page("$track,$track")},"memberIds":$members}"""
+        }
+        val result = plugin.playlistDetail(summary, 1, 30)
+        assertEquals(result.tracks.first().id, result.tracks.last().id)
+        assertEquals(listOf("member/1", "member/2"), result.memberIds)
+        members = """["member/1","member/1"]"""
+        assertTrue(runCatching { plugin.playlistDetail(summary, 1, 30) }.isFailure)
+        members = """["member/1"]"""
+        assertTrue(runCatching { plugin.playlistDetail(summary, 1, 30) }.isFailure)
+    }
+
+    @Test fun removesOnlyTheSelectedPlaylistMember() = runBlocking {
+        val manifest = PluginManifest(source, "Catalog", "1.0.0", 1, "index.js",
+            setOf(PluginCapability.PlaylistRemoveMember), emptySet())
+        var calls = 0
+        val plugin = PluginMusicProvider(manifest, PluginInvoker { method, args ->
+            assertEquals("removePlaylistMember", method)
+            assertEquals("playlist/1", args.getString(0))
+            assertEquals("member/2", args.getString(1))
+            calls++
+            "null"
+        })
+        val playlist = MusicPlaylistSummary(MusicResourceId(source, "playlist/1"), "Playlist", isEditable = true)
+        plugin.removePlaylistMember(playlist, "member/2")
+        assertTrue(runCatching { plugin.removePlaylistMember(playlist, " ") }.isFailure)
+        assertTrue(runCatching { plugin.removePlaylistMember(playlist.copy(isEditable = false), "member/2") }.isFailure)
+        assertEquals(1, calls)
+    }
+
+    @Test fun playlistReorderUsesDistinctMemberIds() = runBlocking {
+        val manifest = PluginManifest(source, "Catalog", "1.0.0", 1, "index.js",
+            setOf(PluginCapability.PlaylistReorder), emptySet())
+        val plugin = PluginMusicProvider(manifest, PluginInvoker { method, args ->
+            assertEquals("movePlaylistMember", method)
+            assertEquals("playlist/1", args.getString(0))
+            assertEquals("member/2", args.getString(1))
+            assertEquals("member/1", args.getString(2))
+            assertTrue(args.getBoolean(3))
+            "null"
+        })
+        val playlist = MusicPlaylistSummary(MusicResourceId(source, "playlist/1"), "Playlist", isEditable = true)
+        plugin.movePlaylistMember(playlist, "member/2", "member/1", true)
+        assertTrue(runCatching { plugin.movePlaylistMember(playlist, "member/1", "member/1", true) }.isFailure)
+    }
+
     @Test fun favoritesRequireBooleanStateAndVoidAcknowledgement() = runBlocking {
         var favorite = false
         val plugin = provider { method -> when (method) {

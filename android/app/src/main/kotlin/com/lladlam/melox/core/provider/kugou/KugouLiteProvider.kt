@@ -1,5 +1,6 @@
 package com.lladlam.melox.core.provider.kugou
 
+import android.content.Context
 import com.lladlam.melox.core.lyrics.LyricsDocument
 import com.lladlam.melox.core.music.model.AudioQualityTier
 import com.lladlam.melox.core.music.model.MusicAccountSummary
@@ -47,6 +48,7 @@ class KugouLiteProvider(
     persistVip: (KugouLiteVip) -> Unit = {},
     persistDfid: (String) -> Unit = {},
     onAuthExpired: () -> Unit = {},
+    private val context: Context? = null,
 ) : MusicProvider,
     SearchCapability,
     CatalogSearchCapability,
@@ -84,7 +86,8 @@ class KugouLiteProvider(
     )
 
     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> =
-        api.searchSongs(query, page, pageSize)
+        LegacyKugouSearch.search(context, LegacyKugouSearch.lite, sessionProvider, query, page, pageSize)
+            ?: api.searchSongs(query, page, pageSize)
 
     override suspend fun searchPlaylists(
         query: String,

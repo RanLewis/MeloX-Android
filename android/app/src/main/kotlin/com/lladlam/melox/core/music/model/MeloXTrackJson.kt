@@ -39,6 +39,8 @@ internal object MeloXTrackJson {
         put("availability", track.availability.name)
         track.bestQuality?.let { put("bestQuality", it.name) }
         track.bestBitrate?.let { put("bestBitrate", it) }
+        track.albumTrackId?.let { put("albumTrackId", it) }
+        track.isrc?.let { put("isrc", it) }
         put("metadata", encodeMetadata(track.providerMetadata))
         track.persistenceExtras?.let { raw ->
             val original = JSONObject(raw)
@@ -123,12 +125,15 @@ internal object MeloXTrackJson {
                 AudioQualityTier.valueOf(value.optString("bestQuality"))
             }.getOrNull(),
             bestBitrate = value.optInt("bestBitrate", 0).takeIf { it > 0 },
+            albumTrackId = value.opt("albumTrackId").let { it as? String }
+                ?.takeIf { source.builtIn == null && it.isNotBlank() && it.toByteArray(Charsets.UTF_8).size <= 4096 },
+            isrc = (value.opt("isrc") as? String)?.takeIf(TrackIsrc::isValid),
             providerMetadata = decodeMetadata(value.optJSONObject("metadata")),
             persistenceExtras = value.toString().takeIf { hasExtensions(value) },
         )
     }
 
-    private val trackKeys = setOf("source", "id", "title", "artists", "album", "artwork", "durationMs", "availability", "bestQuality", "bestBitrate", "metadata")
+    private val trackKeys = setOf("source", "id", "title", "artists", "album", "artwork", "durationMs", "availability", "bestQuality", "bestBitrate", "metadata", "albumTrackId", "isrc")
     private val artistKeys = setOf("name", "artistSource", "artistId")
     private val albumKeys = setOf("name", "albumSource", "albumId", "artworkUrl")
     private fun metadataKeys(type: String): Set<String> = setOf("type") + when (type) {
@@ -137,7 +142,7 @@ internal object MeloXTrackJson {
         "kugou" -> setOf("hash", "albumAudioId", "albumId")
         "kuwo" -> setOf("mid")
         "apple" -> setOf("catalogId", "storefront", "previewUrl")
-        "bilibili" -> setOf("bvid", "cid", "aid", "page")
+        "bilibili" -> setOf("bvid", "cid", "aid", "page", "tag")
         "spotify" -> setOf("trackId", "isrc")
         "youtube" -> setOf("videoId", "setVideoId")
         "local" -> setOf("contentUri", "fileKey")
@@ -193,6 +198,7 @@ internal object MeloXTrackJson {
                 put("cid", metadata.cid)
                 metadata.aid?.let { put("aid", it) }
                 put("page", metadata.page)
+                metadata.tag.takeIf { it.isNotBlank() }?.let { put("tag", it) }
             }
             is ProviderTrackMetadata.Spotify -> {
                 put("type", "spotify")
@@ -249,6 +255,7 @@ internal object MeloXTrackJson {
                         cid = cid,
                         aid = value.optLong("aid", 0L).takeIf { it > 0L },
                         page = value.optInt("page", 1).coerceAtLeast(1),
+                        tag = value.optString("tag"),
                     )
                 }
             }

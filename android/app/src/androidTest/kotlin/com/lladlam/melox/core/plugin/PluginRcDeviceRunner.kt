@@ -18,6 +18,7 @@ import org.json.JSONArray
 class PluginRcDeviceRunner : Instrumentation() {
     private var online = false
     private var catalog = false
+    private var local = false
     private var faults = false
     private var crashStage: String? = null
     private var recoverStage: String? = null
@@ -30,6 +31,7 @@ class PluginRcDeviceRunner : Instrumentation() {
         super.onCreate(arguments)
         online = arguments?.getString("online") == "true"
         catalog = arguments?.getString("catalog") == "true"
+        local = arguments?.getString("local") == "true"
         faults = arguments?.getString("faults") == "true"
         crashStage = arguments?.getString("storageCrashStage")
         recoverStage = arguments?.getString("storageCrashRecover")
@@ -56,6 +58,7 @@ class PluginRcDeviceRunner : Instrumentation() {
             queuePersistence(evidence)
             runtimeAndStorage(evidence)
             vaultIsolation(evidence)
+            kuwoAccountSlots(evidence)
             if (faults) PluginRcFaultChecks.run(this, evidence) else evidence += "NOT_RUN isolated resource/storage fault matrix (use -e faults true)"
             oauthOrigin?.let {
                 PluginRcNetworkFaultChecks.run(it, evidence)
@@ -66,6 +69,7 @@ class PluginRcDeviceRunner : Instrumentation() {
             if (appService) PluginRcAppServiceChecks.run(this, evidence)
             if (previousCommand) PluginRcPlaybackControlChecks.run(this, evidence)
             if (wireFields) PluginRcWireChecks.run(this, evidence)
+            if (local) PluginRcLocalChecks.run(this, evidence)
             if (catalog) PluginRcCatalogChecks.run(this, evidence) else evidence += "NOT_RUN SDK catalog fixture (set MELOX_RC_CATALOG)"
             if (online) PluginRcOnlineChecks.run(this, evidence) else evidence += "NOT_RUN online Coil/Media3 fixtures (use -e online true)"
             finish(Activity.RESULT_OK, Bundle().apply { putString("result", evidence.joinToString("\n")); putString("rcStatus", "PASS") })
@@ -112,12 +116,17 @@ class PluginRcDeviceRunner : Instrumentation() {
         val sandbox = object : ContextWrapper(targetContext) {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir(): java.io.File = root
+            override fun getNoBackupFilesDir(): java.io.File = root
         }
         val source = SourceId.parse("plugin:org.melox.rc.lifecycle")!!
-        fun archive(version: String, script: String = "globalThis.meloxPlugin={};"): ByteArray {
+        val storageScript = """globalThis.meloxPlugin = { search: async (query, page, pageSize, host) => {
+            if (query === 'write') await host.storage.set('reinstall', 'preserved');
+            return {items:[],page,pageSize,hasMore:false,stored:await host.storage.get('reinstall')};
+        }};"""
+        fun archive(version: String, script: String = storageScript): ByteArray {
             val out = java.io.ByteArrayOutputStream()
             java.util.zip.ZipOutputStream(out).use { zip ->
-                mapOf("manifest.json" to """{"id":"org.melox.rc.lifecycle","name":"RC","version":"$version","apiVersion":1,"entry":"index.js","capabilities":[]}""",
+                mapOf("manifest.json" to """{"id":"org.melox.rc.lifecycle","name":"RC","version":"$version","apiVersion":1,"entry":"index.js","capabilities":["search"]}""",
                     "index.js" to script).forEach { (name, content) -> zip.putNextEntry(java.util.zip.ZipEntry(name)); zip.write(content.toByteArray()); zip.closeEntry() }
             }
             return out.toByteArray()
@@ -136,9 +145,16 @@ class PluginRcDeviceRunner : Instrumentation() {
                 PluginManager.LoadedProvider(PluginMusicProvider(pkg.manifest, runtime), runtime)
             } catch (error: Throwable) { runtime.close(); throw error }
         }
+        fun stored(query: String): String = runBlocking {
+            val args = JSONArray().put(query).put(1).put(10)
+            PluginRuntime(sandbox, requireNotNull(store.read(source))).use { runtime ->
+                org.json.JSONObject(runtime.invoke("search", args)).getString("stored")
+            }
+        }
         try {
             PluginManager(store, registry, factory).use { manager ->
                 manager.install(archive("1.0.0")); manager.enable(source)
+                check(stored("write") == "preserved")
                 val active = registry[source]
                 check(runCatching { manager.update(source, archive("2.0.0", "throw new Error('fixture');")) }.isFailure)
                 check(registry[source] === active && store.read(source)?.manifest?.version == "1.0.0")
@@ -158,8 +174,13 @@ class PluginRcDeviceRunner : Instrumentation() {
                 restored.install(archive("2.0.0")); check(source !in store.enabledSources())
                 restored.uninstall(source); check(store.read(source) == null)
                 check(store.publisherFingerprint(source) == PluginPackageTrust.UNSIGNED)
+                check(PluginStorage(sandbox, source).execute("storage.get", "reinstall") == "preserved")
+                restored.install(archive("2.0.0"))
+                check(registry[source] == null)
+                restored.enable(source)
+                check(registry[source]?.sourceId == source && stored("read") == "preserved")
             }
-            evidence += "PASS package install/enable/update, failed candidate rollback, restart restore, AtomicFile backup, quarantine/reimport, uninstall and retained trust"
+            evidence += "PASS package install/enable/update, failed candidate rollback, restart restore, AtomicFile backup, quarantine/reimport, uninstall, reinstall, retained trust and plugin storage"
         } finally { root.deleteRecursively() }
     }
 
@@ -226,6 +247,37 @@ class PluginRcDeviceRunner : Instrumentation() {
             }
             evidence += "PASS QuickJS Promise, storage Broker, no fetch/Java bridge, watchdog, coroutine cancellation and rebind"
         } finally { PluginStorage.clear(targetContext, manifest.sourceId, emptyList()) }
+    }
+
+    private fun kuwoAccountSlots(evidence: MutableList<String>) = runBlocking {
+        val prefix = "rc-kuwo-${UUID.randomUUID()}"
+        val names = mutableSetOf<String>()
+        val sandbox = object : ContextWrapper(targetContext) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val scoped = "$prefix-$name"
+                names.add(scoped)
+                return targetContext.getSharedPreferences(scoped, mode)
+            }
+        }
+        val registration = com.lladlam.melox.core.provider.kuwo.KuwoProviderRegistration
+        val store = com.lladlam.melox.core.provider.kuwo.KuwoSessionStore
+        val accounts = com.lladlam.melox.core.music.provider.PlaybackAccountStore
+        try {
+            store.write(sandbox, com.lladlam.melox.core.provider.kuwo.KuwoSession("test-main", "1", "Main"))
+            store.write(sandbox, com.lladlam.melox.core.provider.kuwo.KuwoSession("test-playback", "2", "Playback"), playback = true)
+            accounts.setEnabled(sandbox, true)
+            val playback = registration.create(sandbox, okhttp3.OkHttpClient(), forPlayback = true)
+            check(playback.accountSummary()?.id == "2")
+            registration.clearPlaybackAccount(sandbox)
+            check(playback.accountSummary()?.id == "1")
+            store.write(sandbox, com.lladlam.melox.core.provider.kuwo.KuwoSession("test-playback", "2", "Playback"), playback = true)
+            registration.logout(sandbox)
+            check(!registration.account(sandbox).first && playback.accountSummary()?.id == "2")
+            evidence += "PASS Kuwo primary and playback session selection and independent clearing"
+        } finally {
+            names.forEach { targetContext.deleteSharedPreferences(it) }
+        }
     }
 
     private fun vaultIsolation(evidence: MutableList<String>) {

@@ -16,11 +16,12 @@ import com.lladlam.melox.core.music.provider.MusicProvider
 import com.lladlam.melox.core.music.provider.LocalAggregationCapability
 import com.lladlam.melox.core.music.provider.PlaybackCapability
 import com.lladlam.melox.core.music.provider.SearchCapability
-import com.lladlam.melox.core.music.provider.FavoriteCapability
+import com.lladlam.melox.core.music.provider.FavoriteStateCapability
 import com.lladlam.melox.core.music.provider.PlaylistCapability
 import com.lladlam.melox.core.music.provider.PlaylistWriteCapability
 import com.lladlam.melox.core.music.provider.PlaylistSyncCapability
 import com.lladlam.melox.core.music.provider.LyricsCapability
+import com.lladlam.melox.core.plugin.PluginMusicProvider
 import com.lladlam.melox.core.lyrics.AmlldbLyricsClient
 import com.lladlam.melox.core.lyrics.LyricsDocument
 import com.lladlam.melox.core.music.model.MusicPlaylistDetail
@@ -28,7 +29,7 @@ import com.lladlam.melox.core.music.model.MusicPlaylistSummary
 import java.util.UUID
 
 class LocalProvider(context: Context) : MusicProvider, SearchCapability, PlaybackCapability,
-    LocalAggregationCapability, FavoriteCapability, PlaylistCapability, PlaylistWriteCapability, PlaylistSyncCapability, LyricsCapability {
+    LocalAggregationCapability, FavoriteStateCapability, PlaylistCapability, PlaylistWriteCapability, PlaylistSyncCapability, LyricsCapability {
     private val repository = LocalMusicRepository(context)
     private val appContext = context.applicationContext
     private val isUnifiedFavorites: (MusicPlaylistSummary) -> Boolean = { playlist ->
@@ -48,14 +49,28 @@ class LocalProvider(context: Context) : MusicProvider, SearchCapability, Playbac
     )
 
     override suspend fun searchSongs(query: String, page: Int, pageSize: Int): MusicPage<MusicTrack> {
+        val safePage = page.coerceAtLeast(1)
+        val safeSize = pageSize.coerceAtLeast(1)
+        val binding = LegacyLocalPlugin.search
+        val plugin = LegacyLocalPlugin.provider(appContext, binding, MusicCapability.Search)
+        if (plugin != null) {
+            LegacyLocalPlugin.readOrFallback {
+                val result = LegacyLocalPlugin.searchPage(safePage, safeSize) { index, size ->
+                    check(LegacyLocalPlugin.provider(appContext, binding, MusicCapability.Search) === plugin)
+                    plugin.searchSongs(query.trim(), index, size)
+                }
+                val indexed = repository.tracks().associateBy(LocalTrackRecord::fileKey)
+                val items = result.items.map { requireNotNull(indexed[it.value]).toMusicTrack() }
+                check(LegacyLocalPlugin.provider(appContext, binding, MusicCapability.Search) === plugin)
+                MusicPage(items, result.page, result.pageSize, result.total, result.hasMore)
+            }?.let { return it }
+        }
         val normalized = query.trim().lowercase()
         val all = repository.tracks().filter { record ->
             normalized.isBlank() || listOf(record.title, record.displayName, record.artist, record.album)
                 .any { it.lowercase().contains(normalized) }
         }
-        val safePage = page.coerceAtLeast(1)
-        val safeSize = pageSize.coerceAtLeast(1)
-        val from = ((safePage - 1) * safeSize).coerceAtMost(all.size)
+        val from = ((safePage.toLong() - 1) * safeSize).coerceAtMost(all.size.toLong()).toInt()
         return MusicPage(
             items = all.drop(from).take(safeSize).map { it.toMusicTrack() },
             page = safePage,
@@ -80,32 +95,83 @@ class LocalProvider(context: Context) : MusicProvider, SearchCapability, Playbac
     }
 
     override suspend fun setFavorite(track: MusicTrack, favorite: Boolean) {
-        repository.setFavorite(track.id.value, favorite)
+        val plugin = favoritePlugin(track)
+        if (plugin == null) {
+            repository.setFavorite(track.id.value, favorite)
+        } else {
+            // A failed response can arrive after the shared index has accepted the write.
+            plugin.setFavorite(track.copy(id = MusicResourceId(plugin.sourceId, track.id.value)), favorite)
+        }
+    }
+
+    override suspend fun isFavorite(track: MusicTrack): Boolean {
+        val plugin = favoritePlugin(track)
+        if (plugin != null) {
+            LegacyLocalPlugin.readOrFallback {
+                val value = plugin.isFavorite(track.copy(id = MusicResourceId(plugin.sourceId, track.id.value)))
+                check(favoritePlugin(track) === plugin)
+                value
+            }?.let { return it }
+        }
+        return repository.track(track.id.value)?.isFavorite == true
+    }
+
+    private fun favoritePlugin(track: MusicTrack) = LegacyLocalPlugin.favorites.let { binding ->
+        if (track.id.sourceId.builtIn != source || !binding.accepts(track.id.value)) null
+        else LegacyLocalPlugin.provider(appContext, binding, MusicCapability.Favorites)
     }
 
     override suspend fun lyrics(track: MusicTrack): LyricsDocument {
         val local = repository.track(track.id.value) ?: return LyricsDocument(emptyList())
-        local.cachedLyrics?.let { return it }
+        local.cachedLyrics?.let { cached ->
+            val binding = LegacyLocalPlugin.lyrics
+            if (track.id.sourceId.builtIn == source && binding.accepts(track.id.value)) {
+                val plugin = LegacyLocalPlugin.provider(appContext, binding, MusicCapability.Lyrics)
+                if (plugin != null) {
+                    LegacyLocalPlugin.readOrFallback {
+                        val wire = plugin.lyrics(track.copy(id = MusicResourceId(plugin.sourceId, track.id.value)))
+                        check(LegacyLocalPlugin.provider(appContext, binding, MusicCapability.Lyrics) === plugin)
+                        LegacyLocalPlugin.restoreLyricMetadata(wire, cached)
+                    }?.let { return it }
+                }
+            }
+            return cached
+        }
         val id = local.recognizedNeteaseId
             ?: return LyricsDocument(emptyList())
-        return AmlldbLyricsClient().lyrics(id).also { document ->
-            if (document.lines.isNotEmpty()) repository.updateLyrics(track.id.value, document)
-        }
+        val document = AmlldbLyricsClient().lyrics(id)
+        if (document.lines.isNotEmpty() && repository.updateLyrics(local, document)) return document
+        val current = repository.track(local.fileKey)
+        return if (current != null && current.matchesFileSnapshot(local) && current.recognizedNeteaseId == id) {
+            current.cachedLyrics ?: document
+        } else LyricsDocument(emptyList())
     }
 
     override suspend fun writablePlaylists(page: Int, pageSize: Int): MusicPage<MusicPlaylistSummary> {
         val safePage = page.coerceAtLeast(1)
         val safeSize = pageSize.coerceAtLeast(1)
-        val all = repository.playlists().map { playlist ->
-            MusicPlaylistSummary(
-                id = MusicResourceId(source, playlist.id),
-                title = playlist.name,
-                trackCount = playlist.trackKeys.size,
-            )
+        val binding = LegacyLocalPlugin.playlists
+        val plugin = LegacyLocalPlugin.provider(appContext, binding, MusicCapability.PlaylistWrite)
+        if (plugin != null) {
+            LegacyLocalPlugin.readOrFallback {
+                val result = LegacyLocalPlugin.window(safePage, safeSize, plugin::writablePlaylists) { summary ->
+                    check(summary.id.sourceId == binding.source && summary.id.value != MeloXUnifiedFavorites.PlaylistId)
+                    summary.id.value
+                }
+                val indexed = repository.playlists().associateBy(LocalPlaylist::id)
+                val entries = result.items.map { requireNotNull(indexed[it]).toSummary() }
+                check(LegacyLocalPlugin.provider(appContext, binding, MusicCapability.PlaylistWrite) === plugin)
+                MusicPage(entries, result.page, result.pageSize, result.total, result.hasMore)
+            }?.let { return it }
         }
-        val from = ((safePage - 1) * safeSize).coerceAtMost(all.size)
+        val all = repository.playlists().filterNot { it.id == MeloXUnifiedFavorites.PlaylistId }.map { it.toSummary() }
+        val from = ((safePage.toLong() - 1) * safeSize).coerceAtMost(all.size.toLong()).toInt()
         return MusicPage(all.drop(from).take(safeSize), safePage, safeSize, all.size.toLong())
     }
+
+    private fun LocalPlaylist.toSummary() = MusicPlaylistSummary(
+        id = MusicResourceId(source, id), title = name, trackCount = trackKeys.size, isEditable = true,
+    )
 
     override suspend fun playlistDetail(
         playlist: MusicPlaylistSummary,
@@ -120,25 +186,71 @@ class LocalProvider(context: Context) : MusicProvider, SearchCapability, Playbac
                 tracks.size.toLong(),
             )
         }
-        val local = repository.playlists().firstOrNull { it.id == playlist.id.value }
-        val tracks = local?.trackKeys.orEmpty()
-            .mapNotNull(repository::track)
-            .map { it.toMusicTrack() }
+        val binding = LegacyLocalPlugin.playlists
+        val plugin = LegacyLocalPlugin.provider(appContext, binding, MusicCapability.Playlists)
+        if (plugin != null && playlist.id.sourceId.builtIn == source) {
+            LegacyLocalPlugin.readOrFallback {
+                // Legacy callers expect the entire playlist regardless of the requested page.
+                val target = playlist.copy(id = MusicResourceId(binding.source, playlist.id.value))
+                val result = LegacyLocalPlugin.window(1, 1000, { index, size ->
+                    val detail = plugin.playlistDetail(target, index, size)
+                    check(requireNotNull(detail.total) <= 1000)
+                    MusicPage(detail.tracks, index, size, detail.total, requireNotNull(detail.hasMore))
+                }) { track ->
+                    check(track.id.sourceId == binding.source)
+                    track.id.value
+                }
+                val tracks = playlistRecords(playlist.id.value)
+                // Preserve duplicate members and order from older local playlists.
+                check(result.items == tracks.map(LocalTrackRecord::fileKey))
+                check(LegacyLocalPlugin.provider(appContext, binding, MusicCapability.Playlists) === plugin)
+                MusicPlaylistDetail(playlist.copy(trackCount = tracks.size), tracks.map { it.toMusicTrack() }, tracks.size.toLong())
+            }?.let { return it }
+        }
+        val tracks = playlistRecords(playlist.id.value).map { it.toMusicTrack() }
         return MusicPlaylistDetail(playlist.copy(trackCount = tracks.size), tracks, tracks.size.toLong())
     }
+
+    private fun playlistRecords(id: String): List<LocalTrackRecord> = repository.transaction {
+        val keys = repository.playlists().firstOrNull { it.id == id }?.trackKeys.orEmpty()
+        val indexed = repository.tracks().associateBy(LocalTrackRecord::fileKey)
+        keys.mapNotNull(indexed::get)
+    }
+
+    private fun playlistPlugin(playlist: MusicPlaylistSummary, capability: MusicCapability): PluginMusicProvider? {
+        if (playlist.id.sourceId.builtIn != source || isUnifiedFavorites(playlist)) return null
+        return LegacyLocalPlugin.provider(appContext, LegacyLocalPlugin.playlists, capability)
+    }
+
+    private fun MusicPlaylistSummary.forPlugin(plugin: PluginMusicProvider) =
+        copy(id = MusicResourceId(plugin.sourceId, id.value), isEditable = true)
 
     override suspend fun addTrackToPlaylist(track: MusicTrack, playlist: MusicPlaylistSummary) {
         if (isUnifiedFavorites(playlist)) {
             MeloXUnifiedFavorites.set(appContext, track, true)
             return
         }
-        val current = repository.playlists().firstOrNull { it.id == playlist.id.value }
-            ?: LocalPlaylist(playlist.id.value, playlist.title)
-        repository.savePlaylist(current.copy(trackKeys = (current.trackKeys + track.id.value).distinct()))
+        val plugin = playlistPlugin(playlist, MusicCapability.PlaylistWrite)
+        if (plugin != null && track.id.sourceId.builtIn == source &&
+            repository.track(track.id.value) != null && repository.playlists().any { it.id == playlist.id.value }) {
+            plugin.addTrackToPlaylist(track.copy(id = MusicResourceId(plugin.sourceId, track.id.value)), playlist.forPlugin(plugin))
+            return
+        }
+        repository.transaction {
+            val current = repository.playlists().firstOrNull { it.id == playlist.id.value }
+                ?: LocalPlaylist(playlist.id.value, playlist.title)
+            repository.savePlaylist(current.withTrack(track.id.value))
+        }
     }
 
     override suspend fun createPlaylist(name: String): MusicPlaylistSummary {
-        val playlist = LocalPlaylist(UUID.randomUUID().toString(), name.ifBlank { "本地歌单" })
+        val plugin = LegacyLocalPlugin.provider(appContext, LegacyLocalPlugin.playlists, MusicCapability.PlaylistCreate)
+        val title = name.ifBlank { "本地歌单" }
+        if (plugin != null && title == title.trim() && title.length <= 4096) {
+            val created = plugin.createPlaylist(title)
+            return created.copy(id = MusicResourceId(source, created.id.value))
+        }
+        val playlist = LocalPlaylist(UUID.randomUUID().toString(), title)
         repository.savePlaylist(playlist)
         return MusicPlaylistSummary(MusicResourceId(source, playlist.id), playlist.name, trackCount = 0)
     }
@@ -147,13 +259,26 @@ class LocalProvider(context: Context) : MusicProvider, SearchCapability, Playbac
 
     override suspend fun deletePlaylist(playlist: MusicPlaylistSummary) {
         if (isUnifiedFavorites(playlist)) return
+        val plugin = playlistPlugin(playlist, MusicCapability.PlaylistDelete)
+        if (plugin != null && repository.playlists().any { it.id == playlist.id.value }) {
+            plugin.deletePlaylist(playlist.forPlugin(plugin))
+            return
+        }
         repository.removePlaylist(playlist.id.value)
     }
 
     override suspend fun renamePlaylist(playlist: MusicPlaylistSummary, name: String) {
         if (isUnifiedFavorites(playlist)) return
-        repository.playlists().firstOrNull { it.id == playlist.id.value }?.let {
-            repository.savePlaylist(it.copy(name = name.ifBlank { it.name }))
+        val plugin = playlistPlugin(playlist, MusicCapability.PlaylistRename)
+        if (plugin != null && name.isNotBlank() && name == name.trim() && name.length <= 4096 &&
+            repository.playlists().any { it.id == playlist.id.value }) {
+            plugin.renamePlaylist(playlist.forPlugin(plugin), name)
+            return
+        }
+        repository.transaction {
+            repository.playlists().firstOrNull { it.id == playlist.id.value }?.let {
+                repository.savePlaylist(it.copy(name = name.ifBlank { it.name }))
+            }
         }
     }
 
@@ -162,8 +287,16 @@ class LocalProvider(context: Context) : MusicProvider, SearchCapability, Playbac
             MeloXUnifiedFavorites.set(appContext, track, false)
             return
         }
-        repository.playlists().firstOrNull { it.id == playlist.id.value }?.let {
-            repository.savePlaylist(it.copy(trackKeys = it.trackKeys.filterNot { key -> key == track.id.value }))
+        val plugin = playlistPlugin(playlist, MusicCapability.PlaylistRemoveMember)
+        if (plugin != null && track.id.sourceId.builtIn == source && track.id.value.length <= 1024 &&
+            repository.playlists().any { it.id == playlist.id.value }) {
+            plugin.removePlaylistMember(playlist.forPlugin(plugin), track.id.value)
+            return
+        }
+        repository.transaction {
+            repository.playlists().firstOrNull { it.id == playlist.id.value }?.let {
+                repository.savePlaylist(it.copy(trackKeys = it.trackKeys.filterNot { key -> key == track.id.value }))
+            }
         }
     }
 
@@ -172,10 +305,25 @@ class LocalProvider(context: Context) : MusicProvider, SearchCapability, Playbac
             MeloXUnifiedFavorites.reorder(appContext, track, newIndex)
             return
         }
-        repository.playlists().firstOrNull { it.id == playlist.id.value }?.let {
-            val keys = it.trackKeys.filterNot { key -> key == track.id.value }.toMutableList()
-            keys.add(newIndex.coerceIn(0, keys.size), track.id.value)
-            repository.savePlaylist(it.copy(trackKeys = keys))
+        val plugin = playlistPlugin(playlist, MusicCapability.PlaylistReorder)
+        if (plugin != null && track.id.sourceId.builtIn == source) {
+            val keys = repository.playlists().firstOrNull { it.id == playlist.id.value }?.trackKeys
+            if (keys != null && track.id.value in keys && keys.size == keys.toSet().size) {
+                val remaining = keys.filterNot { it == track.id.value }
+                val index = newIndex.coerceIn(0, remaining.size)
+                if (index == keys.indexOf(track.id.value)) return
+                val successor = remaining.getOrNull(index)
+                val anchor = successor ?: remaining.last()
+                plugin.movePlaylistMember(playlist.forPlugin(plugin), track.id.value, anchor, before = successor != null)
+                return
+            }
+        }
+        repository.transaction {
+            repository.playlists().firstOrNull { it.id == playlist.id.value }?.let {
+                val keys = it.trackKeys.filterNot { key -> key == track.id.value }.toMutableList()
+                keys.add(newIndex.coerceIn(0, keys.size), track.id.value)
+                repository.savePlaylist(it.copy(trackKeys = keys))
+            }
         }
     }
 

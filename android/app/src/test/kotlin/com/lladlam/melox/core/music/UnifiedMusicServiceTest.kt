@@ -92,7 +92,76 @@ class UnifiedMusicServiceTest {
         assertEquals(MusicSource.QQMusic, result.tracks.single().id.source)
         assertEquals(1, result.failures.size)
         assertEquals(MusicSource.Kugou, result.failures.single().source)
-        assertTrue(result.failures.single().message.contains("simulated failure"))
+        assertEquals("搜索失败", result.failures.single().message)
+    }
+
+    @Test fun aggregationUsesExplicitIdentitiesAndRejectsForeignResults() = runBlocking {
+        val id = com.lladlam.melox.core.music.model.SourceId.parse("plugin:org.example.aggregate")!!
+        val registry = MusicProviderRegistry(listOf(FakeSearchProvider(MusicSource.Netease, mutableListOf())))
+        val correct = MusicTrack(MusicResourceId(id, "1"), "Test", emptyList())
+        var track = correct
+        val plugin = object : MusicProvider, com.lladlam.melox.core.music.provider.LocalAggregationCapability {
+            override val sourceId = id
+            override val displayName = "Aggregation"
+            override val capabilities = emptySet<MusicCapability>()
+            override suspend fun aggregationTracks(page: Int, pageSize: Int) = MusicPage(listOf(track), page, pageSize)
+        }
+        registry.registerDynamic(plugin)
+        val service = UnifiedMusicService(registry)
+        assertTrue(service.collectAggregationTracks(emptySet()).tracks.isEmpty())
+        assertEquals(listOf(correct), service.collectAggregationTracks(setOf(id)).tracks)
+        track = correct.copy(id = MusicResourceId(MusicSource.Netease, "1"))
+        val rejected = service.collectAggregationTracks(setOf(id))
+        assertTrue(rejected.tracks.isEmpty())
+        assertEquals(id, rejected.failures.single().sourceId)
+    }
+
+    @Test fun playbackCacheKeyTracksCurrentScopeWithoutExposingIt() {
+        val id = com.lladlam.melox.core.music.model.SourceId.fromBuiltIn(MusicSource.Netease)
+        var scope = "first-session"
+        val registry = MusicProviderRegistry(
+            listOf(FakeSearchProvider(MusicSource.Netease, mutableListOf())),
+            playbackCacheScopes = mapOf(id to { scope }),
+        )
+        val original = registry.playbackCacheKey(id)
+        assertTrue(original.matches(Regex("[a-f0-9]{64}")))
+        scope = "second-session"
+        assertTrue(original != registry.playbackCacheKey(id))
+        assertEquals("", registry.playbackCacheKey(com.lladlam.melox.core.music.model.SourceId.fromBuiltIn(MusicSource.QQMusic)))
+    }
+
+    @Test fun registrySupportsAPluginWithoutBuiltInSources() {
+        val registry = MusicProviderRegistry(emptyList())
+        val id = com.lladlam.melox.core.music.model.SourceId.parse("plugin:org.example.only-source")!!
+        val provider = object : MusicProvider {
+            override val sourceId = id
+            override val displayName = "Only source"
+            override val capabilities = emptySet<MusicCapability>()
+        }
+        assertTrue(registry.providers.isEmpty())
+        registry.registerDynamic(provider)
+        assertEquals(provider, registry.require(id))
+        assertTrue(registry.unregisterDynamic(id))
+        assertEquals(null, registry[id])
+    }
+
+    @Test fun registryRejectsMissingPlaylistImplementationDuringRegistrationAndReplacement() {
+        val registry = MusicProviderRegistry(emptyList())
+        val id = com.lladlam.melox.core.music.model.SourceId.parse("plugin:org.example.playlists")!!
+        fun provider(vararg declared: MusicCapability) = object : MusicProvider {
+            override val sourceId = id
+            override val displayName = "Playlist source"
+            override val capabilities = declared.toSet()
+        }
+        val invalid = provider(MusicCapability.PlaylistReorder)
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { registry.registerDynamic(invalid) }
+        assertEquals(null, registry[id])
+        val active = provider()
+        registry.registerDynamic(active)
+        val generation = registry.generation
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { registry.replaceDynamic(invalid) }
+        assertEquals(active, registry[id])
+        assertEquals(generation, registry.generation)
     }
 
     private class FakeSearchProvider(

@@ -20,7 +20,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -33,7 +32,7 @@ import com.lladlam.melox.core.provider.kugou.KugouLiteVip
 import com.lladlam.melox.core.provider.kugou.KugouSessionStore
 import com.lladlam.melox.ui.glass.MeloXGlassButton
 import com.lladlam.melox.ui.glass.MeloXGlassButtonStyle
-import com.lladlam.melox.ui.glass.MeloXGlassDialog
+import com.lladlam.melox.ui.glass.MeloXAlertDialog
 import com.lladlam.melox.ui.glass.MeloXGlassToggle
 import com.lladlam.melox.ui.glass.MeloXIosGroupedList
 import com.lladlam.melox.ui.glass.MeloXIosListRow
@@ -206,44 +205,41 @@ internal fun KugouLiteVipSettings() {
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = .5f),
     )
 
-    if (confirmCheckIn) {
-        MeloXGlassDialog(visible = true, onDismiss = { confirmCheckIn = false }) {
-            Text("签到领会员", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                "确认使用当前概念版账号领取今日畅听 VIP，并同时申请概念版 VIP 升级？",
-                Modifier.padding(top = 10.dp),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
-            )
-            Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MeloXGlassButton(onClick = { confirmCheckIn = false }, modifier = Modifier.weight(1f),
-                    style = MeloXGlassButtonStyle.Plain) { Text("取消") }
-                MeloXGlassButton(
-                    enabled = !busy,
-                    onClick = {
-                        confirmCheckIn = false
-                        if (!busy) {
-                            busy = true
-                            scope.launch {
-                                try {
-                                    val result = KugouLiteDailyCheckIn.run(
-                                        app, force = true, requireAutoEnabled = false,
-                                    )
-                                    checkIn = KugouLiteCheckInStore.read(app)
-                                    message = result?.message ?: checkIn.message
-                                    vip = provider.vipStatus(force = true)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
-                                    message = error.message ?: "领取失败，请稍后重试"
-                                } finally {
-                                    busy = false
-                                }
+    MeloXAlertDialog(visible = confirmCheckIn, onDismiss = { confirmCheckIn = false }, title = "签到领会员") {
+        Text(
+            "确认使用当前概念版账号领取今日畅听 VIP，并同时申请概念版 VIP 升级？",
+            Modifier.padding(top = 10.dp),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = .62f),
+        )
+        Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MeloXGlassButton(onClick = { confirmCheckIn = false }, modifier = Modifier.weight(1f),
+                style = MeloXGlassButtonStyle.Plain) { Text("取消") }
+            MeloXGlassButton(
+                enabled = !busy,
+                onClick = {
+                    confirmCheckIn = false
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val result = KugouLiteDailyCheckIn.run(
+                                    app, force = true, requireAutoEnabled = false,
+                                )
+                                checkIn = KugouLiteCheckInStore.read(app)
+                                message = result?.message ?: checkIn.message
+                                vip = provider.vipStatus(force = true)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                message = error.message ?: "领取失败，请稍后重试"
+                            } finally {
+                                busy = false
                             }
                         }
-                    },
-                    modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.BorderedProminent,
-                ) { Text("确认领取") }
-            }
+                    }
+                },
+                modifier = Modifier.weight(1f), style = MeloXGlassButtonStyle.BorderedProminent,
+            ) { Text("确认领取") }
         }
     }
 }

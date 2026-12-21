@@ -3,6 +3,11 @@
   "$id": "https://melox.invalid/plugin/protocol-v1.schema.json",
   "title": "MeloX Plugin API v1 standard transport",
   "$defs": {
+    "uiRequest": {"type": "object","properties": {"entry": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"page": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"index": {"type": "integer","minimum": 1,"maximum": 10000},"query": {"type": "string","maxLength": 1024},"scope": {"type": "object","properties": {"type": {"enum": ["track","playlist","album","artist"]},"id": {"$ref": "#/$defs/resourceId"}},"required": ["type","id"]}},"required": ["entry","page","index","query"]},
+    "uiActionRequest": {"type": "object","properties": {"entry": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"page": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"index": {"type": "integer","minimum": 1,"maximum": 10000},"query": {"type": "string","maxLength": 1024},"scope": {"type": "object","properties": {"type": {"enum": ["track","playlist","album","artist"]},"id": {"$ref": "#/$defs/resourceId"}},"required": ["type","id"]},"control": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"value": {"oneOf": [{"type": "string","maxLength": 2048},{"type": "boolean"},{"type": "number","minimum": -1000000000,"maximum": 1000000000},{"type": "array","items": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"maxItems": 30,"uniqueItems": true}]}},"required": ["entry","page","index","query","control"]},
+    "uiControl": {"oneOf": [{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "toggle"},"value": {"type": "boolean"}},"required": ["id","type","label","value"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "singleChoice"},"options": {"type": "array","minItems": 1,"maxItems": 30,"items": {"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"}},"required": ["id","label"]}},"value": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"}},"required": ["id","type","label","options","value"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "multiChoice"},"options": {"type": "array","minItems": 1,"maxItems": 30,"items": {"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"}},"required": ["id","label"]}},"value": {"type": "array","uniqueItems": true,"maxItems": 30,"items": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"}}},"required": ["id","type","label","options","value"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "slider"},"min": {"type": "number","minimum": -1000000000,"maximum": 1000000000},"max": {"type": "number","minimum": -1000000000,"maximum": 1000000000},"value": {"type": "number","minimum": -1000000000,"maximum": 1000000000}},"required": ["id","type","label","min","max","value"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "number"},"value": {"type": "number","minimum": -1000000000,"maximum": 1000000000}},"required": ["id","type","label","value"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "text"},"value": {"type": "string","maxLength": 2048}},"required": ["id","type","label","value"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "secret"},"value": false},"required": ["id","type","label"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "url"},"value": {"type": "string","maxLength": 2048}},"required": ["id","type","label","value"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "button"}},"required": ["id","type","label"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "link"},"target": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"}},"required": ["id","type","label","target"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "status"},"value": {"type": "string","maxLength": 2048}},"required": ["id","type","label","value"]},{"type": "object","properties": {"id": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"},"label": {"type": "string","maxLength": 120,"pattern": "\\S"},"description": {"type": "string","maxLength": 512},"disabled": {"type": "boolean"},"type": {"const": "qr"},"value": {"type": "string","maxLength": 512,"pattern": "\\S"}},"required": ["id","type","label","value"]}]},
+    "uiPage": {"type": "object","properties": {"title": {"type": "string","maxLength": 120,"pattern": "\\S"},"template": {"enum": ["settings","connection","collection","detail","search","status"]},"controls": {"type": "array","maxItems": 50,"items": {"$ref": "#/$defs/uiControl"}},"tracks": {"type": "array","maxItems": 30,"items": {"$ref": "#/$defs/track"}},"hasMore": {"type": "boolean"},"pollIntervalMs": {"type": "integer","minimum": 1500,"maximum": 10000},"pollControl": {"type": "string","pattern": "^[A-Za-z0-9_-]{1,64}$"}},"required": ["title","template","controls"]},
+    "uiAction": {"type": "object","properties": {"message": {"type": "string","maxLength": 512},"refresh": {"type": "boolean"}}},
     "resourceId": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "\\S" },
     "quality": { "enum": ["standard", "high", "lossless", "hiResolution", "immersive", "master"] },
     "availability": { "enum": ["unknown", "playable", "previewOnly", "loginRequired", "subscriptionRequired", "regionRestricted", "copyrightRestricted", "unavailable"] },
@@ -22,6 +27,8 @@
         "title": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "\\S" },
         "artists": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/artistRef" } },
         "album": { "$ref": "#/$defs/albumRef" }, "artworkUrl": { "type": "string", "maxLength": 4096 },
+        "albumTrackId": { "$ref": "#/$defs/resourceId" },
+        "isrc": { "type": "string", "pattern": "^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$", "minLength": 12, "maxLength": 12 },
         "durationMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
         "availability": { "$ref": "#/$defs/availability" }, "bestQuality": { "$ref": "#/$defs/quality" },
         "bestBitrate": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
@@ -47,6 +54,7 @@
           "drm": false, "licenseUrl": false,
           "expiresAtEpochMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
         } },
+        { "type": "object", "required": ["type", "id"], "properties": { "type": { "const": "localTrack" }, "id": { "$ref": "#/$defs/resourceId" } } },
         { "type": "object", "required": ["type", "url"], "properties": { "type": { "const": "preview" }, "url": { "type": "string", "maxLength": 4096 }, "durationMs": { "type": "integer", "minimum": 1, "maximum": 86400000 } } },
         { "type": "object", "required": ["type"], "properties": { "type": { "enum": ["loginRequired", "subscriptionRequired", "regionRestricted", "copyrightRestricted"] } } },
         { "type": "object", "required": ["type"], "properties": { "type": { "const": "unavailable" }, "reason": { "type": "string", "maxLength": 512 } } }
@@ -56,7 +64,7 @@
       "type": "object", "required": ["id", "title"], "properties": {
         "id": { "$ref": "#/$defs/resourceId" }, "title": { "$ref": "#/$defs/catalogText" },
         "creatorName": { "$ref": "#/$defs/catalogText" }, "description": { "$ref": "#/$defs/catalogText" }, "artworkUrl": { "type": "string", "maxLength": 4096 },
-        "trackCount": { "type": "integer", "minimum": 0, "maximum": 2147483647 }, "playCount": { "$ref": "#/$defs/count" }
+        "trackCount": { "type": "integer", "minimum": 0, "maximum": 2147483647 }, "playCount": { "$ref": "#/$defs/count" }, "isEditable": { "type": "boolean" }
       }
     },
     "album": {
@@ -89,7 +97,7 @@
     "albumPage": { "allOf": [{ "$ref": "#/$defs/page" }, { "type": "object", "properties": { "items": { "type": "array", "items": { "$ref": "#/$defs/album" } } } }] },
     "artistPage": { "allOf": [{ "$ref": "#/$defs/page" }, { "type": "object", "properties": { "items": { "type": "array", "items": { "$ref": "#/$defs/artist" } } } }] },
     "rankingPage": { "allOf": [{ "$ref": "#/$defs/page" }, { "type": "object", "properties": { "items": { "type": "array", "items": { "$ref": "#/$defs/ranking" } } } }] },
-    "playlistDetail": { "type": "object", "required": ["summary", "tracks"], "properties": { "summary": { "$ref": "#/$defs/playlist" }, "tracks": { "$ref": "#/$defs/searchPage" } } },
+    "playlistDetail": { "type": "object", "required": ["summary", "tracks"], "properties": { "summary": { "$ref": "#/$defs/playlist" }, "tracks": { "$ref": "#/$defs/searchPage" }, "memberIds": { "type": "array", "maxItems": 100, "uniqueItems": true, "items": { "$ref": "#/$defs/resourceId" } } } },
     "albumDetail": { "type": "object", "required": ["summary", "tracks"], "properties": { "summary": { "$ref": "#/$defs/album" }, "tracks": { "$ref": "#/$defs/searchPage" } } },
     "artistDetail": { "type": "object", "required": ["summary", "tracks"], "properties": { "summary": { "$ref": "#/$defs/artist" }, "tracks": { "$ref": "#/$defs/searchPage" } } },
     "homeFeed": {
@@ -124,7 +132,15 @@
             "timeMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
             "durationMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
             "text": { "type": "string", "maxLength": 4096 },
-            "translation": { "type": "string", "maxLength": 4096 }, "romanization": { "type": "string", "maxLength": 4096 }
+            "translation": { "type": "string", "maxLength": 4096 }, "romanization": { "type": "string", "maxLength": 4096 },
+            "syllables": { "type": "array", "maxItems": 512, "items": {
+              "type": "object", "required": ["text", "startTimeMs", "endTimeMs"],
+              "properties": {
+                "text": { "type": "string", "maxLength": 4096 },
+                "startTimeMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+                "endTimeMs": { "type": "integer", "minimum": 1, "maximum": 86400000 }
+              }
+            } }
           }
         } }
       }

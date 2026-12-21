@@ -38,8 +38,9 @@ class MeloXMeiScreenMigrationTest {
         assertTrue(actions.contains("MeloXSongWikiActivity.launch(context, song)"))
         assertTrue(account.contains("MeloXGlassSegmentedControl"))
         assertTrue(account.contains("AccountHero"))
-        assertTrue(artist.contains("ArtistHero"))
-        assertTrue(artist.contains("LazyRow"))
+        assertTrue(artist.contains("ArtistDetail("))
+        assertTrue(artist.contains("allSongs = allSongs"))
+        assertTrue(artist.contains("onOpenAlbum ="))
     }
 
     @Test

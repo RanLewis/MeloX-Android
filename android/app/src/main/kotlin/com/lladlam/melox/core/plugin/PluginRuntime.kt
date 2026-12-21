@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,28 +25,37 @@ fun interface PluginInvoker {
 
 class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Package) : Closeable, PluginInvoker {
     private val app = context.applicationContext
+    private val lan = PluginLan(app, plugin.manifest)
+    private val localMedia by lazy { PluginLocalMedia(app) }
+    internal fun localPlayback(id: String) = if (!closed.get() && PluginCapability.LocalMedia in plugin.manifest.capabilities) localMedia.playbackUri(id) else null
+    internal fun lanOrigin() = lan.origin()
     private val closed = AtomicBoolean()
     private val active = AtomicReference<PluginHttpBroker?>()
     private val interruptCall = AtomicReference<(() -> Unit)?>(null)
     private val refreshRequested = AtomicBoolean()
-    // Active streams keep their broker alive. Closed/unreferenced brokers do not accumulate
-    // for the lifetime of an enabled plugin (including repeated image loads).
+    private val pendingAccountRefresh = AtomicBoolean()
+    // Ephemeral login cookie jar kept strictly in host memory for interactive UI login handshakes.
+    private val loginJarLock = Any()
+    private val loginJar = LinkedHashMap<String, String>()
+    private var loginJarCreatedAt = 0L
+
     private val media = java.util.Collections.newSetFromMap(java.util.WeakHashMap<PluginHttpBroker, Boolean>())
-    private val accounts = if (plugin.manifest.authentication?.type in setOf("apiToken", "oauth2Pkce")) PluginAccountVault(app, plugin.manifest.sourceId) else null
+    private val accounts = if (plugin.manifest.authentication?.type in setOf("apiToken", "oauth2Pkce", "session")) PluginAccountVault(app, plugin.manifest.sourceId) else null
     data class LogEntry(val level: String, val message: String)
     private val logEntries = java.util.concurrent.ConcurrentLinkedDeque<LogEntry>()
     private val diagnostics = PluginDiagnostics(app, plugin.manifest.sourceId)
     fun logs(): List<LogEntry> = logEntries.toList()
     internal fun clearLogs() = logEntries.clear()
+    internal fun consumeAccountRefresh(): Boolean = pendingAccountRefresh.getAndSet(false)
     internal fun requestAuthorizationRefresh() {
         if (!closed.get() && plugin.manifest.authentication?.type == "oauth2Pkce") refreshRequested.set(true)
     }
     internal fun downloadResumeScope(): String? {
         if (closed.get() || plugin.archiveSha256.isEmpty()) return null
         return PluginPackageTrust.sha256((plugin.manifest.sourceId.value + "\n" + plugin.archiveSha256 + "\n" +
-            accounts?.sessionStamp().orEmpty()).toByteArray(Charsets.UTF_8))
+            accounts?.sessionStamp().orEmpty() + (if (plugin.manifest.usesLan) lan.stamp().toString() else "")).toByteArray(Charsets.UTF_8))
     }
-    internal fun mediaBroker(expectedAccountScope: String? = null): PluginHttpBroker {
+    internal fun mediaBroker(expectedAccountScope: String? = null, stillCurrent: () -> Boolean = { true }): PluginHttpBroker {
         check(!closed.get()) { "plugin runtime is closed" }
         val scopeVault = if (expectedAccountScope != null) accounts ?: PluginAccountVault(app, plugin.manifest.sourceId) else accounts
         val selected = scopeVault?.sessionStamp()
@@ -55,7 +65,13 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
         }
         val lease = runCatching { accounts?.lease() }.getOrNull()
         check(scopeVault?.sessionStamp() == selected) { "DOWNLOAD_ACCOUNT_CHANGED" }
-        val broker = PluginHttpBroker(plugin.manifest, lease) { !closed.get() && scopeVault?.sessionStamp() == selected }
+        val lanStamp = if (plugin.manifest.usesLan) lan.stamp() else null
+        val origin = lanStamp?.first
+        val lanCredential = origin?.let { runCatching { lan.credentialValue(it) }.getOrNull() }
+        check(stillCurrent()) { "CANCELLED" }
+        val broker = PluginHttpBroker(plugin.manifest, lease, origin, lanCredential, null) {
+            !closed.get() && scopeVault?.sessionStamp() == selected && (lanStamp == null || lan.stamp() == lanStamp) && stillCurrent()
+        }
         synchronized(media) {
             if (closed.get()) { broker.close(); error("CANCELLED") }
             media.add(broker)
@@ -64,13 +80,17 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
     }
 
     suspend fun invoke(method: String): String = invoke(method, JSONArray())
-    override suspend fun invoke(method: String, args: JSONArray): String = runInterruptible(Dispatchers.IO) {
+    override suspend fun invoke(method: String, args: JSONArray): String = invokeGuarded(method, args)
+
+    // The gate also serializes plugin UI actions that can change the LAN profile.
+    internal suspend fun invokeGuarded(method: String, args: JSONArray, stillCurrent: (() -> Boolean)? = null): String = runInterruptible(Dispatchers.IO) {
         gate.lockInterruptibly()
         val started = android.os.SystemClock.elapsedRealtime()
         var outcome = "OK"
         try {
             check(!closed.get()) { "plugin runtime is closed" }
-            invokeBlocking(method, args)
+            check(stillCurrent?.invoke() != false) { "CANCELLED" }
+            invokeBlocking(method, args, stillCurrent)
         } catch (failure: Throwable) {
             outcome = PluginErrors.code(failure)
             throw failure
@@ -80,15 +100,34 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
         }
     }
 
-    private fun invokeBlocking(method: String, args: JSONArray): String {
+    private fun activeLoginJar(method: String): MutableMap<String, String>? {
+        if (method !in setOf("uiPage", "uiAction")) return null
+        if (plugin.manifest.authentication?.type !in setOf("apiToken", "session")) return null
+        synchronized(loginJarLock) {
+            val now = System.currentTimeMillis()
+            if (loginJar.isNotEmpty() && now - loginJarCreatedAt > 10 * 60_000L) {
+                loginJar.clear()
+            }
+            if (loginJar.isEmpty()) loginJarCreatedAt = now
+            return loginJar
+        }
+    }
+
+    private fun clearJar() {
+        synchronized(loginJarLock) {
+            loginJar.clear()
+            loginJarCreatedAt = 0L
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun invokeBlocking(method: String, args: JSONArray, stillCurrent: (() -> Boolean)?): String {
         require(PluginIpcPolicy.methodAllowed(plugin.manifest, method)) { "UNSUPPORTED_OPERATION" }
         require(plugin.script.toByteArray(Charsets.UTF_8).size <= PluginIsolatedService.MAX_BYTES) { "script too large" }
         require(args.toString().toByteArray(Charsets.UTF_8).size <= PluginIsolatedService.MAX_BYTES) { "arguments too large" }
         var selectedSession = accounts?.sessionStamp()
         val selectedAccount = selectedSession?.substringBefore('\n')?.takeIf(String::isNotEmpty)
         val storage = PluginStorage(app, plugin.manifest.sourceId, selectedAccount)
-        // Public operations stay usable if a saved account's key is unavailable.
-        // Explicit credential requests still fail; they never silently become anonymous.
         var lease = runCatching { accounts?.lease() }.getOrNull()
         val currentLease = lease
         val forceRefresh = refreshRequested.getAndSet(false)
@@ -113,9 +152,18 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                 (it.expiresAt == null || it.expiresAt > System.currentTimeMillis()) } == true
             if (!usable) return JSONObject().put("type", "expired").put("accountId", selectedAccount).toString()
         }
+        val lanStamp = if (plugin.manifest.usesLan) lan.stamp() else null
+        val origin = lanStamp?.first
+        val lanCredential = origin?.let { runCatching { lan.credentialValue(it) }.getOrNull() }
+        check(stillCurrent?.invoke() != false) { "CANCELLED" }
         val handlerThread = HandlerThread("melox-plugin-ipc").apply { start() }
         val http = Executors.newSingleThreadExecutor()
-        val broker = PluginHttpBroker(plugin.manifest, lease) { !closed.get() && accounts?.sessionStamp() == selectedSession }
+        val sessionJar = activeLoginJar(method)
+        val sessionTokenAtStart = selectedSession
+        val broker = PluginHttpBroker(plugin.manifest, lease, origin, lanCredential, sessionJar) {
+            !closed.get() && (pendingAccountRefresh.get() || accounts?.sessionStamp() == sessionTokenAtStart) &&
+                (lanStamp == null || lan.stamp() == lanStamp) && stillCurrent?.invoke() != false
+        }
         active.set(broker)
         val done = CountDownLatch(1)
         val result = AtomicReference<String?>()
@@ -127,6 +175,9 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
         var hostLogCount = 0
         val seenCalls = mutableSetOf<Int>()
         val accepting = AtomicBoolean(true)
+        var durationProbes = 0
+        var localPlaylistDispatched = false
+        var localCatalogDispatched = false
         val reply = Messenger(Handler(handlerThread.looper) { message ->
             try {
             if (!accepting.get() || !PluginIpcPolicy.validToken(invocationId, message.data.getString("invocation")) ||
@@ -153,24 +204,153 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                     }
                     if (!http.isShutdown) runCatching { http.execute {
                         val response = try {
-                            check(accepting.get() && !closed.get() && accounts?.sessionStamp() == selectedSession) { "plugin session revoked" }
+                            check(accepting.get() && !closed.get() &&
+                                (pendingAccountRefresh.get() || accounts?.sessionStamp() == selectedSession)) { "plugin session revoked" }
                             PluginJson.check(request, 48 * 1024)
-                             val input = JSONObject(request)
-                             require(input.opt("operation") is String) { "invalid host operation" }
-                             val operation = input.getString("operation")
-                             val value = if (operation == "http") JSONObject(broker.request(input.getJSONObject("request").toString()))
-                                 else {
-                                     require(input.opt("key") is String && (operation != "storage.set" || input.opt("value") is String)) { "invalid storage model" }
-                                     storage.execute(operation, input.getString("key"), if (operation == "storage.set") input.getString("value") else null)
-                                 }
-                            JSONObject().put("ok", true).put("value", value)
+                            val input = JSONObject(request)
+                            require(input.opt("operation") is String) { "invalid host operation" }
+                            val operation = input.getString("operation")
+                            val value: Any = if (operation == "http") JSONObject(broker.request(input.getJSONObject("request").toString()))
+                                else if (operation == "localMedia.search") {
+                                    require(method == "search" && PluginCapability.LocalMedia in plugin.manifest.capabilities) { "PERMISSION_DENIED" }
+                                    localMedia.search(input)
+                                } else if (operation == "localMedia.lyrics") {
+                                    require(method == "lyrics" && PluginCapability.LocalMedia in plugin.manifest.capabilities) { "PERMISSION_DENIED" }
+                                    val requestedTrack = args.getJSONObject(0).getString("id")
+                                    require(input.opt("id") == requestedTrack) { "PERMISSION_DENIED" }
+                                    localMedia.lyrics(requestedTrack)
+                                } else if (operation == "localMedia.isFavorite" || operation == "localMedia.setFavorite") {
+                                    require(PluginCapability.LocalMedia in plugin.manifest.capabilities &&
+                                        operation == "localMedia.$method") { "PERMISSION_DENIED" }
+                                    val requestedTrack = args.getJSONObject(0).getString("id")
+                                    require(input.opt("id") == requestedTrack) { "PERMISSION_DENIED" }
+                                    if (method == "isFavorite") localMedia.isFavorite(requestedTrack)
+                                    else {
+                                        val favorite = args.get(1) as Boolean
+                                        require(input.opt("favorite") == favorite) { "PERMISSION_DENIED" }
+                                        localMedia.setFavorite(requestedTrack, favorite)
+                                        JSONObject.NULL
+                                    }
+                                } else if (operation == "localMedia.playlist") {
+                                    require(PluginCapability.LocalMedia in plugin.manifest.capabilities &&
+                                        method in PluginLocalMedia.playlistMethods && !localPlaylistDispatched) { "PERMISSION_DENIED" }
+                                    localPlaylistDispatched = true
+                                    localMedia.playlists(method, args)
+                                } else if (operation == "localMedia.albums") {
+                                    require(PluginCapability.LocalMedia in plugin.manifest.capabilities &&
+                                        method in PluginLocalMedia.albumMethods && !localCatalogDispatched) { "PERMISSION_DENIED" }
+                                    localCatalogDispatched = true
+                                    localMedia.albums(method, args)
+                                } else if (operation == "localMedia.artists") {
+                                    require(PluginCapability.LocalMedia in plugin.manifest.capabilities &&
+                                        method in PluginLocalMedia.artistMethods && !localCatalogDispatched) { "PERMISSION_DENIED" }
+                                    localCatalogDispatched = true
+                                    localMedia.artists(method, args)
+                                } else if (operation == "localMedia.scan") {
+                                    require(PluginCapability.LocalMedia in plugin.manifest.capabilities &&
+                                        method == "uiAction") { "PERMISSION_DENIED" }
+                                    runBlocking { localMedia.scan() }
+                                } else if (operation == "localMedia.recognize") {
+                                    require(PluginCapability.LocalMedia in plugin.manifest.capabilities &&
+                                        method == "uiAction") { "PERMISSION_DENIED" }
+                                    val scope = args.getJSONObject(0).optJSONObject("scope")
+                                    require(scope?.optString("type") == "track" && input.opt("id") == scope.optString("id")) { "PERMISSION_DENIED" }
+                                    runBlocking { localMedia.recognize(scope.getString("id")) }
+                                } else if (operation == "media.durationMs") {
+                                    require(method == "resolvePlayback" && ++durationProbes <= 2) { "PERMISSION_DENIED" }
+                                    val url = input.opt("url") as? String ?: error("INVALID_ARGUMENT")
+                                    PluginResultValidator.validateUrlSyntax(url)
+                                    PluginMediaFormats.check(url)
+                                    broker.authorizeMediaUrl(url)
+                                    com.lladlam.melox.core.audio.MediaStreamDurationProbe(app, broker.mediaClient())
+                                        .durationMs(url, emptyMap(), timeoutMs = 1_500L) ?: JSONObject.NULL
+                                } else if (operation.startsWith("lan.")) {
+                                    require(plugin.manifest.usesLan)
+                                    when (operation) {
+                                        "lan.origin" -> origin?.toString() ?: JSONObject.NULL
+                                        "lan.signedIn" -> origin?.let { runCatching { lan.credentialValue(it) != null }.getOrDefault(false) } ?: false
+                                        "lan.sha256" -> {
+                                            require(method == "uiAction")
+                                            PluginPackageTrust.sha256(input.getString("value").toByteArray(Charsets.UTF_8))
+                                        }
+                                        "lan.signIn" -> {
+                                            require(method == "uiAction")
+                                            lan.signIn(requireNotNull(origin), input.getString("value")); JSONObject.NULL
+                                        }
+                                        "lan.signOut" -> {
+                                            require(method == "uiAction" && lan.stamp() == lanStamp)
+                                            lan.signOut(); JSONObject.NULL
+                                        }
+                                        else -> error("unsupported LAN operation")
+                                    }
+                                } else if (operation.startsWith("auth.")) {
+                                    val auth = plugin.manifest.authentication ?: error("PERMISSION_DENIED")
+                                    require(auth.type in setOf("apiToken", "session")) { "PERMISSION_DENIED" }
+                                    when (operation) {
+                                        "auth.clearJar" -> {
+                                            require(method in setOf("uiPage", "uiAction")) { "PERMISSION_DENIED" }
+                                            clearJar()
+                                            JSONObject.NULL
+                                        }
+                                        "auth.signOut" -> {
+                                            require(method == "uiAction") { "PERMISSION_DENIED" }
+                                            accounts?.activate(null)
+                                            clearJar()
+                                            pendingAccountRefresh.set(true)
+                                            JSONObject.NULL
+                                        }
+                                        "auth.commitSession" -> {
+                                            require(method == "uiAction") { "PERMISSION_DENIED" }
+                                            val spec = input.getJSONObject("spec")
+                                            val displayName = (spec.opt("displayName") as? String)?.trim()
+                                                ?.takeIf { it.isNotEmpty() && it.length <= 120 } ?: error("INVALID_ARGUMENT")
+                                            val accountId = (spec.opt("accountId") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                                            val vault = requireNotNull(accounts)
+                                            val collected = linkedMapOf<String, String>()
+                                            spec.optJSONObject("fields")?.let { obj ->
+                                                obj.keys().forEach { k ->
+                                                    val v = obj.opt(k)
+                                                    require(v is String) { "INVALID_ARGUMENT" }
+                                                    collected[k] = v
+                                                }
+                                            }
+                                            spec.optJSONObject("jarFields")?.let { mapping ->
+                                                val jar = synchronized(loginJarLock) { loginJar.toMap() }
+                                                mapping.keys().forEach { targetField ->
+                                                    val cookieName = mapping.opt(targetField) as? String ?: error("INVALID_ARGUMENT")
+                                                    val cookieVal = jar[cookieName]
+                                                    if (cookieVal != null) collected[targetField] = cookieVal
+                                                }
+                                            }
+                                            if (auth.type == "apiToken") {
+                                                val tokenVal = collected["token"] ?: collected.values.firstOrNull { it.isNotEmpty() }
+                                                    ?: error("AUTH_EXPIRED")
+                                                vault.importTokenAndActivate(displayName, tokenVal, auth, accountId)
+                                            } else {
+                                                vault.importSessionAndActivate(displayName, collected, auth, accountId)
+                                            }
+                                            clearJar()
+                                            pendingAccountRefresh.set(true)
+                                            JSONObject.NULL
+                                        }
+                                        else -> error("unsupported auth operation")
+                                    }
+                                } else {
+                                    require(input.opt("key") is String && (operation != "storage.set" || input.opt("value") is String)) { "invalid storage model" }
+                                    storage.execute(operation, input.getString("key"), if (operation == "storage.set") input.getString("value") else null)
+                                }
+                            JSONObject().put("ok", true).put("value", value).toString().also { json ->
+                                require(json.toByteArray(Charsets.UTF_8).size <= PluginIsolatedService.MAX_BYTES) {
+                                    "host response exceeds IPC limit"
+                                }
+                            }
                         } catch (error: Exception) {
-                             val code = PluginErrors.code(error).takeIf { it in PluginIpcPolicy.remoteErrors } ?: "NETWORK_REQUEST_FAILED"
-                            JSONObject().put("ok", false).put("error", code)
+                            val code = PluginErrors.code(error).takeIf { it in PluginIpcPolicy.remoteErrors } ?: "NETWORK_REQUEST_FAILED"
+                            JSONObject().put("ok", false).put("error", code).toString()
                         }
                         runCatching { remote.get()?.send(Message.obtain(null, PluginIsolatedService.HTTP_RESULT).apply {
                             arg1 = id
-                            data = Bundle().apply { putString("json", response.toString()) }
+                            data = Bundle().apply { putString("json", response) }
                             data.putString("invocation", invocationId)
                         }) }
                     } }
@@ -178,7 +358,6 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                 PluginIsolatedService.LOG -> {
                     val level = message.data.getString("level").orEmpty()
                     if (++hostLogCount <= 32 && level in setOf("info", "warn", "error")) {
-                        // Credential-bearing scripts may echo server responses. Keep event metadata only.
                         logEntries.add(LogEntry(level, if (plugin.manifest.authentication != null) "认证插件日志内容已隐藏" else "插件日志事件（内容未保留）"))
                         while (logEntries.size > 100) logEntries.pollFirst()
                     }
@@ -204,7 +383,10 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
                             putString("method", method)
                             putString("args", args.toString())
                             putString("invocation", invocationId)
-                            putString("account", lease?.account?.let { JSONObject().put("id", it.id).put("displayName", it.displayName).toString() } ?: "null")
+                            putString("account", lease?.account?.let {
+                                JSONObject().put("id", it.id).put("displayName", it.displayName)
+                                    .apply { it.accountId?.let { ext -> put("accountId", ext) } }.toString()
+                            } ?: "null")
                         }
                     })
                 } catch (error: Exception) { failure.set(error); done.countDown() }
@@ -236,7 +418,8 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
             check(bound) { "cannot bind isolated plugin worker" }
             check(done.await(12, TimeUnit.SECONDS)) { "plugin call timed out" }
             check(!closed.get()) { "plugin runtime is closed" }
-            check(accounts?.sessionStamp() == selectedSession) { "plugin account changed" }
+            check(pendingAccountRefresh.get() || accounts?.sessionStamp() == selectedSession) { "plugin account changed" }
+            check(stillCurrent?.invoke() != false) { "CANCELLED" }
             failure.get()?.let { throw it }
             return (result.get() ?: error("plugin returned no result")).also { PluginJson.check(it) }
         } finally {
@@ -252,6 +435,7 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        clearJar()
         interruptCall.getAndSet(null)?.invoke()
         active.getAndSet(null)?.let { runCatching { it.close() } }
         val brokers = synchronized(media) { media.toList().also { media.clear() } }
@@ -259,10 +443,8 @@ class PluginRuntime(context: Context, private val plugin: PluginArchiveReader.Pa
     }
 
     companion object {
-        // The API-24 compatible isolated service is shared, so invocations are serialized across plugins.
         private val gate = ReentrantLock(true)
 
-        /** Raw in-process Binder probes must share the runtime lease with playback/restore calls. */
         internal fun <T> withWorkerGate(action: () -> T): T {
             gate.lockInterruptibly()
             try { return action() } finally { gate.unlock() }
