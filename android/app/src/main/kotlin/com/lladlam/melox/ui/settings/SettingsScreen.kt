@@ -113,6 +113,7 @@ import com.lladlam.melox.R
 import com.lladlam.melox.BuildConfig
 import com.lladlam.melox.core.MeloXVersion
 import com.lladlam.melox.core.account.NeteaseSessionStore
+import com.lladlam.melox.core.provider.melody.LewisMelodySessionStore
 import com.lladlam.melox.core.diagnostics.MeloXLogExporter
 import com.lladlam.melox.core.diagnostics.MeloXLogDeviceInfo
 // 🔴 本地定制导入，同步上游前删除。
@@ -838,6 +839,16 @@ private fun settingsAccountInfo(
             SettingsAccountInfo(
                 value.hasUserAuthorization,
                 accountId = value.storefront.uppercase().takeIf(String::isNotBlank),
+            )
+        }
+    }
+    MusicSource.Lewis -> remember(revision, cached, remote) {
+        LewisMelodySessionStore.read(context).let { value ->
+            SettingsAccountInfo(
+                value.isLoggedIn,
+                remote?.nickname ?: cached?.nickname ?: value.displayName.takeIf(String::isNotBlank),
+                remote?.avatarUrl ?: cached?.avatarUrl ?: value.avatarUrl.takeIf(String::isNotBlank),
+                accountId = remote?.id ?: cached?.accountId ?: value.accountId.takeIf(String::isNotBlank),
             )
         }
     }

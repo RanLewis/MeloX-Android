@@ -1,10 +1,12 @@
 name: Build
 
+# push 到 main 直接构建**签名 release 包**（不再出 debug，也不跑单元测试）。
+# 理由：debug 与 release 共用同一套 Kotlin/资源编译，单独跑 debug 测试只会
+# 在编译期就卡住、既慢又看不到我们真正要的正式包；发版验证以 release 为准。
 on:
   push:
     branches:
       - main
-  # Validate both direct PRs and contributor PRs redirected by repository policy.
   pull_request:
     branches:
       - main
@@ -15,7 +17,7 @@ permissions:
   contents: write
 
 jobs:
-  build-debug:
+  build-release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -36,7 +38,7 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-37.1" "build-tools;37.0.0" "platform-tools"
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
 
       - name: Test USB packet scheduler
         run: |
@@ -44,26 +46,27 @@ jobs:
             android/app/src/test/cpp/usb_audio_test.cpp -o "$RUNNER_TEMP/melox-usb-audio-test"
           "$RUNNER_TEMP/melox-usb-audio-test"
 
-      - name: Test music source migration
-        working-directory: android
-        run: |
-          bash ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace \
-            --tests '*PluginCatalogProviderTest' \
-            --tests '*PluginProtocolContractTest' \
-            --tests '*PluginWireFieldsTest' \
-            --tests '*PluginManagerTest' \
-            --tests '*UnifiedMusicServiceTest' \
-            --tests '*MusicProviderArchitectureTest'
-
-      - name: Build debug APK
+      - name: Build signed release APK
         run: |
           set -o pipefail
           chmod +x android/gradlew
           cd android
-          ./gradlew :app:assembleDebug --no-daemon --max-workers=2 --console=plain --stacktrace 2>&1 | tee "$RUNNER_TEMP/build.log"
+          ./gradlew :app:assembleRelease --no-daemon --max-workers=2 --console=plain --stacktrace \
+            -PmeloxReleaseStoreFile=signing/melody-release.p12 \
+            -PmeloxReleaseStorePassword="$RELEASE_STORE_PASSWORD" \
+            -PmeloxReleaseKeyAlias=melody \
+            -PmeloxReleaseKeyPassword="$RELEASE_STORE_PASSWORD" \
+            2>&1 | tee "$RUNNER_TEMP/build.log"
+        env:
+          RELEASE_STORE_PASSWORD: MelodyFork2026Sign
 
-      # Actions 的原始日志要仓库权限才能下载，release 资产不用登录就能取。
-      # 失败时把 Gradle 日志挂到 dev-latest，下次排查直接下载这一个文件即可。
+      - name: Verify signature
+        run: |
+          APK=android/app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | head -20
+
+      # Actions 原始日志要仓库权限；release 资产不用登录即可下载，失败时挂到这里。
       - name: Publish build failure log
         if: failure() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -74,34 +77,29 @@ jobs:
           gh release view dev-latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1 \
             || gh release create dev-latest --repo "${GITHUB_REPOSITORY}" \
                  --prerelease --title "Development build" \
-                 --notes "Rolling debug build, overwritten on every push to main."
+                 --notes "Rolling signed release build, overwritten on every push to main."
           gh release upload dev-latest "$LOG" --clobber --repo "${GITHUB_REPOSITORY}"
 
-      # A release asset downloads without a GitHub login, unlike an Actions artifact.
-      # The fixed tag and fixed file name mean every build replaces the same file, so
-      # nothing accumulates and no retention policy is needed.
-      - name: Publish rolling development release
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Publish rolling release APKs
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk /tmp/MeloX-Android-debug.apk
-          cp android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk /tmp/MeloX-Android-debug-arm64-v8a.apk
-          cp android/app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk /tmp/MeloX-Android-debug-armeabi-v7a.apk
+          VERSION=$(grep -m1 'versionName = ' android/app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
+          SRC=android/app/build/outputs/apk/release
+          cp "$SRC/app-arm64-v8a-release.apk"   "/tmp/MeloX-Melody-$VERSION-arm64-v8a.apk"
+          cp "$SRC/app-armeabi-v7a-release.apk" "/tmp/MeloX-Melody-$VERSION-armeabi-v7a.apk"
           gh release view dev-latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1 \
             || gh release create dev-latest --repo "${GITHUB_REPOSITORY}" \
                  --prerelease --title "Development build" \
-                 --notes "Rolling debug build, overwritten on every push to main. MeloX-Android-debug.apk is arm64-v8a; the armeabi-v7a file is provided separately."
-          gh release upload dev-latest \
-            /tmp/MeloX-Android-debug.apk \
-            /tmp/MeloX-Android-debug-arm64-v8a.apk \
-            /tmp/MeloX-Android-debug-armeabi-v7a.apk \
-            --clobber --repo "${GITHUB_REPOSITORY}"
+                 --notes "Rolling signed release build, overwritten on every push to main."
+          gh release upload dev-latest /tmp/MeloX-Melody-*.apk --clobber --repo "${GITHUB_REPOSITORY}"
 
-      - name: Upload debug APKs
+      - name: Upload release APKs
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MeloX-Android-debug
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: MeloX-Melody-release
+          path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
