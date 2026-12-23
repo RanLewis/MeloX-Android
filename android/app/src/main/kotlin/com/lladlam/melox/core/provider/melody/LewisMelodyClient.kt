@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.TimeZone
 
 /** 令牌缺失或已失效。调用方据此把账号页切回「未登录」，而不是当成网络错误重试。 */
 internal class LewisMelodyAuthException(message: String) : IOException(message)
@@ -264,6 +265,29 @@ internal class LewisMelodyClient(
         val parsed = trimmed.toHttpUrlOrNull() ?: throw IOException("服务器地址不合法：$raw")
         if (parsed.scheme != "https") throw IOException("服务器地址必须是 https")
         return trimmed
+    }
+
+    // ---- 播放上报 --------------------------------------------------------------
+
+    /**
+     * 一次真实播放记一条事件；后端按「一次 = 完整播放整首歌」统计。
+     * 由调用方吞掉失败，网络波动不影响本地播放。
+     */
+    fun reportPlay(songId: Long) {
+        val now = System.currentTimeMillis()
+        val tzOffsetMin = TimeZone.getDefault().getOffset(now) / 60_000
+        val body = JSONObject()
+            .put("songId", songId)
+            .put("playedAt", now)
+            .put("tzOffsetMin", tzOffsetMin)
+            .put("platform", "android")
+            .toString()
+            .toRequestBody(jsonMediaType)
+        val request = Request.Builder()
+            .url(endpoint("api/melody/play/report").build())
+            .post(body)
+            .build()
+        dataObject(request)
     }
 
     private fun dataObject(request: Request): JSONObject =
